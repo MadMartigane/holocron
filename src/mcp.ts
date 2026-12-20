@@ -76,7 +76,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 					description: "Exact heading line to add under (TODO and GLOSSARY).",
 				},
 			},
-			required: ["quote", "file"],
+			required: ["quote", "file", "entry"],
 			additionalProperties: false,
 		},
 	},
@@ -242,7 +242,7 @@ function parseSaveInput(args: Record<string, unknown>): SaveInput {
 	return {
 		quote: requireString(args, "quote"),
 		file: requireEnum(args, "file", MEMORY_FILES),
-		entry: optionalString(args, "entry"),
+		entry: requireString(args, "entry"),
 		section: optionalString(args, "section"),
 	};
 }

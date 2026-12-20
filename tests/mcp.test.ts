@@ -11,8 +11,8 @@ import {
 	REFUSAL_PROVENANCE,
 	SAVE_TOOL,
 	SETUP_TOOL,
-	type JsonRpcResponse,
 } from "../src/index.ts";
+import type { JsonRpcResponse } from "../src/mcp.ts";
 
 const MCP_ENTRY = resolve(import.meta.dir, "../src/mcp.ts");
 const TODAY = "2026-11-25";
@@ -152,7 +152,7 @@ describe("holocron MCP stdio server", () => {
 			expect(tools.map(t => t.name)).toEqual([SAVE_TOOL, EDIT_TOOL, FORGET_TOOL, SETUP_TOOL, LINT_TOOL]);
 
 			const byName = new Map(tools.map(t => [t.name, t.inputSchema]));
-			expect(byName.get(SAVE_TOOL)?.required).toEqual(["quote", "file"]);
+			expect(byName.get(SAVE_TOOL)?.required).toEqual(["quote", "file", "entry"]);
 			expect((byName.get(SAVE_TOOL)?.properties as Record<string, { enum?: string[] }>).file.enum).toEqual([
 				"KNOWLEDGE",
 				"TODO",

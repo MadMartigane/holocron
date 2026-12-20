@@ -7,8 +7,8 @@ import {
 	SAVE_TOOL,
 	SETUP_INSTRUCTION,
 	saveConfig,
-	type JsonRpcResponse,
 } from "../src/index.ts";
+import type { JsonRpcResponse } from "../src/mcp.ts";
 
 const CLI_ENTRY = resolve(import.meta.dir, "../src/cli.ts");
 const MCP_ENTRY = resolve(import.meta.dir, "../src/mcp.ts");
