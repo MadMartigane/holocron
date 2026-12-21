@@ -9,8 +9,10 @@
  *
  * No adapter import.
  */
+import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import {
+	lstat,
 	readdir,
 	readFile,
 	rename,
@@ -48,6 +50,21 @@ export async function statOrUndefined(
 	}
 }
 
+export async function lstatOrUndefined(
+	path: string,
+): Promise<Stats | undefined> {
+	try {
+		return await lstat(path);
+	} catch {
+		return undefined;
+	}
+}
+
+/** True when no segment of a `/`-separated relative path starts with `.`. */
+export function isVisiblePath(relativePath: string): boolean {
+	return !relativePath.split("/").some((segment) => segment.startsWith("."));
+}
+
 export async function isDirectory(path: string): Promise<boolean> {
 	return (await statOrUndefined(path))?.isDirectory() ?? false;
 }
@@ -69,13 +86,18 @@ export function enqueueWrite<T>(job: () => Promise<T>): Promise<T> {
 export async function writeFileAtomic(
 	path: string,
 	content: string,
+	options?: { readonly mode?: number },
 ): Promise<void> {
 	const temp = join(
 		dirname(path),
-		`.${basename(path)}.${process.pid}.${Date.now()}.tmp`,
+		`.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
 	);
 	try {
-		await writeFile(temp, content, "utf8");
+		await writeFile(temp, content, {
+			encoding: "utf8",
+			flag: "wx",
+			...(options?.mode !== undefined ? { mode: options.mode } : {}),
+		});
 		await rename(temp, path);
 	} catch (error) {
 		await rm(temp, { force: true }).catch(() => undefined);
@@ -83,16 +105,15 @@ export async function writeFileAtomic(
 	}
 }
 
-/** Relative paths of the visible regular files under the memory directory, sorted; dot-directories are excluded. */
+/** Relative paths of the visible regular non-symlink files under the memory directory, sorted; dot-directories are excluded. */
 export async function memoryFiles(dataDir: string): Promise<string[]> {
 	const paths = await readdir(dataDir, { recursive: true });
-	const visible = paths.filter(
-		(path) => !path.split("/").some((segment) => segment.startsWith(".")),
-	);
+	const visible = paths.filter(isVisiblePath);
 	const regular = await Promise.all(
-		visible.map(async (path) =>
-			(await statOrUndefined(join(dataDir, path)))?.isFile() ? path : undefined,
-		),
+		visible.map(async (path) => {
+			const stats = await lstatOrUndefined(join(dataDir, path));
+			return stats?.isFile() && !stats.isSymbolicLink() ? path : undefined;
+		}),
 	);
 	return regular
 		.filter((path): path is string => path !== undefined)

@@ -179,4 +179,56 @@ describe("holocron lint", () => {
 			"repaired:\nA.md:1 HL1 added\nneeds decision:\nnone\nholocron lint: 1 repaired, 0 need a decision, 2 file(s) checked.",
 		);
 	});
+
+	test("fenced code blocks are ignored by repairDates, entryBlocks and entry lint checks", async () => {
+		const knowledge = [
+			"---",
+			"holocron-format: 1",
+			"---",
+			"",
+			"# KNOWLEDGE",
+			"",
+			"## Entries",
+			"",
+			"### Valid topic",
+			"- **Decision**: Keep it",
+			`- **Date**: ${TODAY}`,
+			"",
+			"```markdown",
+			"### Fake heading inside fence",
+			"- **Decision**: Example",
+			"- **Date**: 2026-11-27 (should not be touched)",
+			"```",
+			"",
+		].join("\n");
+		const todo = [
+			"---",
+			"holocron-format: 1",
+			"---",
+			"",
+			"# TODO",
+			"",
+			"## Sujets",
+			"",
+			"### Open item",
+			`- **Date**: ${TODAY}`,
+			"",
+			"```markdown",
+			"### Fake TODO inside fence",
+			"- **Date**: 2026-11-27 extra",
+			"```",
+			"",
+		].join("\n");
+		const directory = await memoryWith({
+			"KNOWLEDGE.md": knowledge,
+			"TODO.md": todo,
+		});
+		const result = await maintain(directory);
+		expect(result.repaired).toEqual([]);
+		expect(result.problems).toEqual([]);
+		expect(await readFile(join(directory, "KNOWLEDGE.md"), "utf8")).toBe(
+			knowledge,
+		);
+		expect(await readFile(join(directory, "TODO.md"), "utf8")).toBe(todo);
+	});
 });

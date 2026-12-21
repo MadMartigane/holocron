@@ -30,15 +30,19 @@
  * write — there is no MCP fallback (residual risk, documented in
  * docs/validation.md).
  */
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
 	CallToolRequestSchema,
 	ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import {
+	asRecord,
+	entryFileOf,
+	memoryFileOf,
+	optionalString,
+	requiredString,
+} from "../../core/input.ts";
 import { assertMainSession, type WriteContext } from "../../core/provenance.ts";
 import {
 	HolocronService,
@@ -46,7 +50,7 @@ import {
 	type ForgetInput,
 	type SaveInput,
 } from "../../core/service.ts";
-import type { EntryFile, MemoryFile } from "../../core/types.ts";
+import { errorMessage } from "../../core/text.ts";
 import {
 	configPathFor,
 	CONTEXT_ARGUMENT,
@@ -56,58 +60,19 @@ import {
 	TOOL_NAMES,
 	VIBE_OPERATIONS,
 } from "./constants.ts";
+import { findPluginRoot } from "./env.ts";
 import {
 	loadSessionState,
 	recordPersistedMaintenanceDecision,
+	updateSessionState,
 } from "./state.ts";
+
+export { findPluginRoot };
 
 /** The version reported in the MCP initialize handshake. */
 const SERVER_VERSION = "0.1.0";
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
-}
-
-function requiredString(
-	params: Record<string, unknown>,
-	field: string,
-): string {
-	const value = params[field];
-	if (typeof value !== "string") {
-		throw new Error(`holocron: ${field} must be a string.`);
-	}
-	return value;
-}
-
-function optionalString(
-	params: Record<string, unknown>,
-	field: string,
-): string | undefined {
-	const value = params[field];
-	if (value === undefined) return undefined;
-	if (typeof value !== "string") {
-		throw new Error(`holocron: ${field} must be a string.`);
-	}
-	return value;
-}
-
-function memoryFileOf(value: unknown): MemoryFile {
-	if (value === "KNOWLEDGE" || value === "TODO" || value === "GLOSSARY") {
-		return value;
-	}
-	throw new Error("holocron: file must be KNOWLEDGE, TODO or GLOSSARY.");
-}
-
-function entryFileOf(value: unknown): EntryFile {
-	if (value === "KNOWLEDGE" || value === "TODO") return value;
-	throw new Error("holocron: file must be KNOWLEDGE or TODO.");
-}
+const ERROR_PREFIX = "holocron";
 
 /**
  * The JSON schema of the reserved context argument, as listed to the model. It
@@ -333,12 +298,11 @@ function makeHandlers(service: HolocronService, pluginDataDir: string) {
 				pluginDataDir,
 				params[CONTEXT_ARGUMENT],
 			);
-			await service.start(context, false);
 			const input: SaveInput = {
-				quote: requiredString(params, "quote"),
-				file: memoryFileOf(params.file),
-				entry: optionalString(params, "entry"),
-				section: optionalString(params, "section"),
+				quote: requiredString(params, "quote", ERROR_PREFIX),
+				file: memoryFileOf(params.file, ERROR_PREFIX),
+				entry: optionalString(params, "entry", ERROR_PREFIX),
+				section: optionalString(params, "section", ERROR_PREFIX),
 			};
 			return textResult(await service.save(context, input));
 		},
@@ -348,12 +312,11 @@ function makeHandlers(service: HolocronService, pluginDataDir: string) {
 				pluginDataDir,
 				params[CONTEXT_ARGUMENT],
 			);
-			await service.start(context, false);
 			const input: EditInput = {
-				quote: requiredString(params, "quote"),
-				file: entryFileOf(params.file),
-				heading: requiredString(params, "heading"),
-				entry: requiredString(params, "entry"),
+				quote: requiredString(params, "quote", ERROR_PREFIX),
+				file: entryFileOf(params.file, ERROR_PREFIX),
+				heading: requiredString(params, "heading", ERROR_PREFIX),
+				entry: requiredString(params, "entry", ERROR_PREFIX),
 			};
 			return textResult(await service.edit(context, input));
 		},
@@ -363,12 +326,14 @@ function makeHandlers(service: HolocronService, pluginDataDir: string) {
 				pluginDataDir,
 				params[CONTEXT_ARGUMENT],
 			);
-			await service.start(context, false);
 			const input: ForgetInput = {
-				quote: requiredString(params, "quote"),
-				file: params.file === undefined ? undefined : entryFileOf(params.file),
-				heading: optionalString(params, "heading"),
-				note: optionalString(params, "note"),
+				quote: requiredString(params, "quote", ERROR_PREFIX),
+				file:
+					params.file === undefined
+						? undefined
+						: entryFileOf(params.file, ERROR_PREFIX),
+				heading: optionalString(params, "heading", ERROR_PREFIX),
+				note: optionalString(params, "note", ERROR_PREFIX),
 			};
 			return textResult(await service.forget(context, input));
 		},
@@ -378,11 +343,14 @@ function makeHandlers(service: HolocronService, pluginDataDir: string) {
 				pluginDataDir,
 				params[CONTEXT_ARGUMENT],
 			);
-			await service.start(context, false);
 			const result = await service.setup(
 				context,
-				requiredString(params, "dataDir"),
+				requiredString(params, "dataDir", ERROR_PREFIX),
 			);
+			await updateSessionState(pluginDataDir, context.sessionId, (latest) => ({
+				state: { ...latest, armed: true },
+				result: undefined,
+			}));
 			return textResult(result.receipt);
 		},
 		async lint(args: unknown): Promise<Record<string, unknown>> {
@@ -473,24 +441,6 @@ export function createHolocronServer(options: {
 		}
 	});
 	return server;
-}
-
-/**
- * Finds the plugin root by walking up from a directory until a plugin.json is
- * found. Works from both the src/ and the dist/ layouts of the adapter.
- */
-export function findPluginRoot(
-	startDir: string = dirname(fileURLToPath(import.meta.url)),
-): string {
-	let dir = startDir;
-	for (;;) {
-		if (existsSync(join(dir, "plugin.json"))) return dir;
-		const parent = dirname(dir);
-		if (parent === dir) {
-			throw new Error(`holocron: no plugin.json found above ${startDir}.`);
-		}
-		dir = parent;
-	}
 }
 
 async function main(): Promise<void> {

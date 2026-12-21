@@ -17,9 +17,9 @@
  *
  * No adapter import.
  */
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
 	type ConfigReference,
 	dataDirStatus,
@@ -48,13 +48,14 @@ import {
 } from "./session.ts";
 import {
 	enqueueWrite,
+	lstatOrUndefined,
 	readOptionalFile,
-	statOrUndefined,
 	writeFileAtomic,
 } from "./storage.ts";
 import type { EntryFile, MemoryFile, SaveRequest } from "./types.ts";
 import {
 	ellipsize,
+	errorMessage,
 	firstLine,
 	nonBlank,
 	requiredText,
@@ -225,7 +226,7 @@ export class HolocronService {
 
 	private async requireDataDir(): Promise<string> {
 		const status = await dataDirStatus(
-			this.sessionState.config,
+			await loadConfig(this.configPath),
 			this.reference(),
 		);
 		if ("problem" in status) throw new Error(status.message);
@@ -256,7 +257,7 @@ export class HolocronService {
 				}
 			},
 			(error: unknown) => {
-				const reason = error instanceof Error ? error.message : String(error);
+				const reason = errorMessage(error);
 				this.notify({
 					type: "lint",
 					content: `holocron: maintenance after the write failed: ${reason}. Tell the user in one line.`,
@@ -330,10 +331,42 @@ export class HolocronService {
 		if (target.kind === "note") {
 			const relativePath = notePath(dataDir, target.note);
 			const path = join(dataDir, relativePath);
-			if (!(await statOrUndefined(path))?.isFile()) {
-				throw new Error(`holocron: note "${relativePath}" not found.`);
-			}
-			await enqueueWrite(() => rm(path));
+			await enqueueWrite(async () => {
+				const realDataDir = await realpath(dataDir);
+				let realParent: string;
+				try {
+					realParent = await realpath(dirname(path));
+				} catch (error) {
+					if (
+						error instanceof Error &&
+						"code" in error &&
+						error.code === "ENOENT"
+					) {
+						throw new Error(`holocron: note "${relativePath}" not found.`);
+					}
+					throw error;
+				}
+				const relParent = relative(realDataDir, realParent);
+				if (
+					isAbsolute(relParent) ||
+					relParent === ".." ||
+					relParent.startsWith(`..${sep}`)
+				) {
+					throw new Error(
+						`holocron: "${target.note}" is not a document note of the memory directory.`,
+					);
+				}
+				const stats = await lstatOrUndefined(path);
+				if (stats === undefined) {
+					throw new Error(`holocron: note "${relativePath}" not found.`);
+				}
+				if (!stats.isFile() || stats.isSymbolicLink()) {
+					throw new Error(
+						`holocron: "${target.note}" is not a document note of the memory directory.`,
+					);
+				}
+				await rm(path);
+			});
 			this.scheduleMaintenance(dataDir);
 			return `holocron · supprimé · ${relativePath}`;
 		}
@@ -352,15 +385,15 @@ export class HolocronService {
 	 */
 	async setup(ctx: WriteContext, typedPath: string): Promise<SetupResult> {
 		assertMainSession(ctx);
-		if (this.sessionState.config !== null) {
-			throw new Error(
-				`holocron: already configured; edit ${this.configPath} to change the memory directory.`,
-			);
-		}
 		const typed = typedPath.trim();
 		assertSetupPath(ctx, typed);
 		const dataDir = resolveSetupPath(typed, this.homeDirectory);
 		await enqueueWrite(async () => {
+			if ((await loadConfig(this.configPath)) !== null) {
+				throw new Error(
+					`holocron: already configured; edit ${this.configPath} to change the memory directory.`,
+				);
+			}
 			await mkdir(dataDir, { recursive: true });
 			await writeConfig(this.configPath, dataDir);
 		});

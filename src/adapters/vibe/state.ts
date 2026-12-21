@@ -28,9 +28,26 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { RECENT_INPUTS } from "../../core/provenance.ts";
-import { HolocronSession } from "../../core/session.ts";
+import { shouldReportLintCount } from "../../core/session.ts";
 import { readOptionalFile, writeFileAtomic } from "../../core/storage.ts";
-import { configPathFor, sessionsDirFor, VIBE_OPERATIONS } from "./constants.ts";
+import { sessionsDirFor } from "./constants.ts";
+
+const sessionQueues = new Map<string, Promise<unknown>>();
+
+/** Serializes in-process writes and read-modify-write updates targeting one session state file. */
+function withSessionLock<T>(key: string, job: () => Promise<T>): Promise<T> {
+	const previous = sessionQueues.get(key) ?? Promise.resolve();
+	const run = previous.then(job, job);
+	const settled = run.then(
+		() => undefined,
+		() => undefined,
+	);
+	sessionQueues.set(key, settled);
+	void settled.finally(() => {
+		if (sessionQueues.get(key) === settled) sessionQueues.delete(key);
+	});
+	return run;
+}
 
 /** The persisted state of one Vibe session. */
 export interface SessionState {
@@ -169,11 +186,32 @@ export async function loadSessionState(
 	return parseState(parsed, sessionId);
 }
 
+async function writeNormalizedState(
+	pluginDataDir: string,
+	state: SessionState,
+): Promise<void> {
+	const normalized: SessionState = {
+		sessionId: state.sessionId,
+		inputs: state.inputs.slice(-RECENT_INPUTS),
+		armed: state.armed,
+		lastCompactionEntryId: state.lastCompactionEntryId,
+		captureValid: state.captureValid,
+		reportedLintCount: state.reportedLintCount,
+	};
+	await mkdir(sessionsDirFor(pluginDataDir), { recursive: true, mode: 0o700 });
+	await writeFileAtomic(
+		statePathFor(pluginDataDir, state.sessionId),
+		`${JSON.stringify(normalized, null, 2)}\n`,
+		{ mode: 0o600 },
+	);
+}
+
 /**
- * Atomically replaces the state of one session: the sessions directory is
- * created when needed, then the state is written through the core atomic
- * writer (a temporary file renamed over the target), so a failed write never
- * leaves a truncated file and no temporary file is left behind.
+ * Atomically replaces the state of one session: serialized per session in this
+ * process, the sessions directory is created when needed with mode `0o700`,
+ * then the state is written through the core atomic writer with mode `0o600`,
+ * so a failed write never leaves a truncated file and no temporary file is left
+ * behind.
  */
 export async function saveSessionState(
 	pluginDataDir: string,
@@ -184,19 +222,31 @@ export async function saveSessionState(
 			"holocron state: a session state needs a non-empty session id.",
 		);
 	}
-	const normalized: SessionState = {
-		sessionId: state.sessionId,
-		inputs: state.inputs.slice(-RECENT_INPUTS),
-		armed: state.armed,
-		lastCompactionEntryId: state.lastCompactionEntryId,
-		captureValid: state.captureValid,
-		reportedLintCount: state.reportedLintCount,
-	};
-	await mkdir(sessionsDirFor(pluginDataDir), { recursive: true });
-	await writeFileAtomic(
-		statePathFor(pluginDataDir, state.sessionId),
-		`${JSON.stringify(normalized, null, 2)}\n`,
-	);
+	const key = statePathFor(pluginDataDir, state.sessionId);
+	await withSessionLock(key, () => writeNormalizedState(pluginDataDir, state));
+}
+
+/**
+ * Serialized read-modify-write update of an existing session state. Returns
+ * `undefined` without writing when the state is missing or malformed.
+ */
+export async function updateSessionState<T = SessionState>(
+	pluginDataDir: string,
+	sessionId: string,
+	updater: (latest: SessionState) => {
+		readonly state: SessionState;
+		readonly result: T;
+	},
+): Promise<T | undefined> {
+	if (typeof sessionId !== "string" || sessionId === "") return undefined;
+	const key = statePathFor(pluginDataDir, sessionId);
+	return withSessionLock(key, async () => {
+		const latest = await loadSessionState(pluginDataDir, sessionId);
+		if (latest === undefined) return undefined;
+		const { state, result } = updater(latest);
+		await writeNormalizedState(pluginDataDir, state);
+		return result;
+	});
 }
 
 /** Appends one raw user prompt to a state, keeping only the last `RECENT_INPUTS`. */
@@ -209,16 +259,12 @@ export function appendInput(state: SessionState, prompt: string): SessionState {
 
 /**
  * The one shared persisted maintenance dedup decision of the Vibe adapter (D2):
- * after the operation's maintenance has finished, reload the LATEST
- * well-formed state of the session (never a pre-maintenance snapshot, so an old
- * snapshot cannot overwrite newer capture fields), restore the persisted
- * `reportedLintCount` through the core's own dedup method while ignoring that
- * restore call's boolean, then take exactly one new
- * `HolocronSession.recordMaintenance(problemCount)` decision and atomically save
- * the latest state with `reportedLintCount: problemCount` — preserving inputs,
- * `captureValid`, armed and compaction fields. Returns the actual decision, or
- * `undefined` for missing/malformed state: no separate count comparison is
- * implemented here and no trusted state is created from nothing. Maintenance
+ * inside the per-session lock, reload the LATEST well-formed state of the
+ * session (never a pre-maintenance snapshot, so an old snapshot cannot
+ * overwrite newer capture fields), evaluate `shouldReportLintCount`, and
+ * atomically save the latest state with `reportedLintCount: problemCount` —
+ * preserving inputs, `captureValid`, armed and compaction fields. Returns the
+ * actual decision, or `undefined` for missing/malformed state. Maintenance
  * state updates never change `captureValid`.
  */
 export async function recordPersistedMaintenanceDecision(
@@ -226,19 +272,8 @@ export async function recordPersistedMaintenanceDecision(
 	sessionId: string,
 	problemCount: number,
 ): Promise<boolean | undefined> {
-	const latest = await loadSessionState(pluginDataDir, sessionId);
-	if (latest === undefined) return undefined;
-	const session = new HolocronSession({
-		configPath: configPathFor(pluginDataDir),
-		operations: VIBE_OPERATIONS,
-	});
-	// Restore the persisted counter through the core's own dedup method, then
-	// ask the core whether this count is new and reportable — one decision.
-	session.recordMaintenance(latest.reportedLintCount);
-	const decision = session.recordMaintenance(problemCount);
-	await saveSessionState(pluginDataDir, {
-		...latest,
-		reportedLintCount: problemCount,
-	});
-	return decision;
+	return updateSessionState(pluginDataDir, sessionId, (latest) => ({
+		state: { ...latest, reportedLintCount: problemCount },
+		result: shouldReportLintCount(latest.reportedLintCount, problemCount),
+	}));
 }

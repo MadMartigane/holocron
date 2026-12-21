@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -39,6 +39,10 @@ import {
 	loadSessionState,
 	saveSessionState,
 } from "../../../src/adapters/vibe/state.ts";
+import {
+	type MemoryTreeEntry,
+	snapshotMemoryTree,
+} from "../../helpers/snapshot.ts";
 import {
 	cleanupTempMemories,
 	withTempMemory,
@@ -157,43 +161,17 @@ async function barrier(): Promise<void> {
 	await enqueueWrite(async () => undefined);
 }
 
-/**
- * Recursively snapshots every directory and file, encoding file bytes as
- * base64 so the comparison does not lose information through UTF-8 decoding.
- */
-async function snapshotTree(root: string): Promise<Record<string, string>> {
-	const snapshot: Record<string, string> = {};
-	async function visit(directory: string, prefix: string): Promise<void> {
-		const entries = await readdir(directory, { withFileTypes: true });
-		entries.sort((left, right) => left.name.localeCompare(right.name));
-		for (const entry of entries) {
-			const path = join(directory, entry.name);
-			const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-			if (entry.isDirectory()) {
-				snapshot[`${relative}/`] = "directory";
-				await visit(path, relative);
-			} else if (entry.isFile()) {
-				snapshot[relative] = (await readFile(path)).toString("base64");
-			} else {
-				throw new Error(`Unsupported snapshot entry: ${path}`);
-			}
-		}
-	}
-	await visit(root, "");
-	return snapshot;
-}
-
 /** Snapshots both the complete memory tree and all plugin/session state. */
 async function snapshotFixture(
 	pluginDataDir: string,
 	memoryDir: string,
 ): Promise<{
-	memory: Record<string, string>;
-	pluginData: Record<string, string>;
+	memory: MemoryTreeEntry[];
+	pluginData: MemoryTreeEntry[];
 }> {
 	return {
-		memory: await snapshotTree(memoryDir),
-		pluginData: await snapshotTree(pluginDataDir),
+		memory: await snapshotMemoryTree(memoryDir),
+		pluginData: await snapshotMemoryTree(pluginDataDir),
 	};
 }
 
@@ -523,7 +501,14 @@ describe("holocron vibe MCP contract", () => {
 					await client.connect(transport);
 					// No configuration yet: setup is the first write of the session.
 					const inputs = [`dossier : ${memoryDir}`];
-					await capturePrompt(pluginDataDir, inputs);
+					await saveSessionState(pluginDataDir, {
+						sessionId: SESSION_ID,
+						inputs,
+						armed: false,
+						lastCompactionEntryId: "checkpoint-compaction-prev",
+						captureValid: true,
+						reportedLintCount: 3,
+					});
 					const result = await client.callTool({
 						name: TOOL_NAMES.setup,
 						arguments: {
@@ -543,6 +528,16 @@ describe("holocron vibe MCP contract", () => {
 						await readFile(configPathFor(pluginDataDir), "utf8"),
 					);
 					expect(config.dataDir).toBe(memoryDir);
+					// Persisted state is re-armed while preserving all other fields (#1).
+					const state = await loadSessionState(pluginDataDir, SESSION_ID);
+					expect(state).toEqual({
+						sessionId: SESSION_ID,
+						inputs,
+						armed: true,
+						lastCompactionEntryId: "checkpoint-compaction-prev",
+						captureValid: true,
+						reportedLintCount: 3,
+					});
 				} finally {
 					await client.close();
 				}

@@ -57,18 +57,6 @@ export const TOOL_LEAVES: ReadonlySet<string> = new Set(
 );
 
 /**
- * The leaf names of the write tools that carry the trusted write context to the
- * core (`save`, `edit`, `forget`, `setup`). `lint` also carries the context as a
- * trust gate, but the core lint operation takes no write context.
- */
-export const WRITE_TOOL_LEAVES: ReadonlySet<string> = new Set([
-	TOOL_NAMES.save,
-	TOOL_NAMES.edit,
-	TOOL_NAMES.forget,
-	TOOL_NAMES.setup,
-]);
-
-/**
  * The reserved tool argument of every holocron tool. The strict pre-tool hook
  * overwrites it with the trusted session kind, session id and stored raw
  * inputs; the MCP server refuses any context that does not match the stored
@@ -87,7 +75,7 @@ export const CONTEXT_ARGUMENT = "__holocron_context";
  * post_tool means no maintenance for that write.
  */
 export const HOOK_MATCH_ALL_TOOLS = `${TOOL_GROUP}.*`;
-export const HOOK_MATCH_WRITE_TOOLS = `re:${TOOL_GROUP}\\.(save|edit|forget)`;
+export const HOOK_MATCH_WRITE_TOOLS = `re:^${TOOL_GROUP}\\.(save|edit|forget)$`;
 
 /** The agent alias of the strict pre-agent hook match (`prompt-capture`): only the main session answers to it; a failed capture skips the turn (strict). */
 export const HOOK_MATCH_MAIN_AGENT = "main";

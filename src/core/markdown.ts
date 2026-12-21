@@ -4,6 +4,7 @@
  * document-note classification. No filesystem access, no adapter import.
  */
 import {
+	FENCE_LINE,
 	FILES,
 	FORMAT_PROPERTY,
 	FORMAT_VERSION,
@@ -67,10 +68,27 @@ export function assertWritableFormat(file: string, text: string): void {
 // Markdown structure helpers
 // ---------------------------------------------------------------------------
 
-/** End index (exclusive) of the block opened by the heading at `start`: the next heading of the same or a higher level. */
+/**
+ * Boolean mask marking fenced code lines: `true` for opening/closing fence
+ * lines and every line inside a fenced code block.
+ */
+export function fenceMask(lines: readonly string[]): boolean[] {
+	let inFence = false;
+	return lines.map((line) => {
+		if (FENCE_LINE.test(line)) {
+			inFence = !inFence;
+			return true;
+		}
+		return inFence;
+	});
+}
+
+/** End index (exclusive) of the block opened by the heading at `start`: the next heading of the same or a higher level outside fenced code blocks. */
 export function blockEnd(lines: readonly string[], start: number): number {
 	const level = headingLevel(lines[start]);
+	const masked = fenceMask(lines);
 	for (let index = start + 1; index < lines.length; index++) {
+		if (masked[index]) continue;
 		const candidate = headingLevel(lines[index]);
 		if (candidate > 0 && candidate <= level) return index;
 	}

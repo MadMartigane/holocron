@@ -201,4 +201,19 @@ describe("holocron note path containment", () => {
 			);
 		});
 	});
+
+	test("hidden dotfiles and dot-directories are refused", async () => {
+		await withTempMemory(async (directory) => {
+			for (const note of [
+				".hidden.md",
+				".obsidian/secret.md",
+				"notes/.draft.md",
+				"notes/.private/item.md",
+			]) {
+				expect(() => notePath(directory, note)).toThrow(
+					"is not a document note of the memory directory.",
+				);
+			}
+		});
+	});
 });

@@ -12,7 +12,12 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { isDocumentNote } from "./markdown.ts";
-import { isDirectory, readOptionalFile, writeFileAtomic } from "./storage.ts";
+import {
+	isDirectory,
+	isVisiblePath,
+	readOptionalFile,
+	writeFileAtomic,
+} from "./storage.ts";
 
 /** The parsed content of the configuration file. */
 export interface HolocronConfig {
@@ -126,17 +131,18 @@ export async function writeConfig(
 	configPath: string,
 	dataDir: string,
 ): Promise<void> {
-	await mkdir(dirname(configPath), { recursive: true });
+	await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
 	await writeFileAtomic(
 		configPath,
 		`${JSON.stringify({ dataDir }, null, 2)}\n`,
+		{ mode: 0o600 },
 	);
 }
 
 /**
  * The memory-relative path of a document note; refused when it leaves the
  * memory directory or is not a document note (a root memory file, a non
- * Markdown file, or a traversal).
+ * Markdown file, a hidden dotfile/dot-directory, or a traversal).
  */
 export function notePath(dataDir: string, note: string): string {
 	const relativePath = relative(dataDir, resolve(dataDir, note))
@@ -146,7 +152,7 @@ export function notePath(dataDir: string, note: string): string {
 		relativePath === "" ||
 		isAbsolute(relativePath) ||
 		relativePath.split("/")[0] === "..";
-	if (leaves || !isDocumentNote(relativePath)) {
+	if (leaves || !isVisiblePath(relativePath) || !isDocumentNote(relativePath)) {
 		throw new Error(
 			`holocron: "${note}" is not a document note of the memory directory.`,
 		);

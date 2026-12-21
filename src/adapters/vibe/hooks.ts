@@ -54,25 +54,30 @@
  * receipts — lives in src/core/; this adapter only maps harness events to the
  * core API and persists the cross-process session state under PLUGIN_DATA.
  */
-import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { dataDirStatus, loadConfig } from "../../core/config.ts";
+import { asRecord } from "../../core/input.ts";
 import { maintain } from "../../core/maintenance.ts";
 import { frontmatterEnd } from "../../core/markdown.ts";
 import type { WriteContext } from "../../core/provenance.ts";
-import { HolocronService, lintNoticeContent } from "../../core/service.ts";
-import type { ServiceMessage } from "../../core/session.ts";
-import { splitLines } from "../../core/text.ts";
+import { lintNoticeContent } from "../../core/service.ts";
+import { HolocronSession, type ServiceMessage } from "../../core/session.ts";
+import { errorMessage, splitLines } from "../../core/text.ts";
+import {
+	COMPACTION_CHECKPOINT_PREFIX,
+	newestCompletedCompactionEntryId,
+} from "./compaction-journal.ts";
 import {
 	configPathFor,
 	CONTEXT_ARGUMENT,
 	SHARED_RULES_PATH,
+	TOOL_GROUP,
 	TOOL_LEAVES,
 	TOOL_NAMES,
 	VIBE_OPERATIONS,
 } from "./constants.ts";
+import { findPluginRoot } from "./env.ts";
 import {
 	appendInput,
 	emptySessionState,
@@ -80,6 +85,8 @@ import {
 	recordPersistedMaintenanceDecision,
 	saveSessionState,
 } from "./state.ts";
+
+export { COMPACTION_CHECKPOINT_PREFIX, findPluginRoot };
 
 /** A Vibe hook payload: one JSON object on stdin. Fields are read defensively. */
 export type VibeHookPayload = Record<string, unknown>;
@@ -103,10 +110,6 @@ export interface HookEnv {
 	readonly pluginDataDir: string;
 }
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 /** The session id of a payload, or throws when it is missing or malformed. */
 function requireSessionId(payload: VibeHookPayload): string {
 	const sessionId = payload.session_id;
@@ -118,11 +121,13 @@ function requireSessionId(payload: VibeHookPayload): string {
 	return sessionId;
 }
 
-/** The leaf tool name of a payload's qualified tool name. */
+/** The leaf tool name of a payload's qualified tool name (must carry the plugin group prefix). */
 function toolLeaf(payload: VibeHookPayload): string {
 	const toolName = payload.tool_name;
 	if (typeof toolName !== "string") return "";
-	return toolName.split(".").pop() ?? "";
+	const prefix = `${TOOL_GROUP}.`;
+	if (!toolName.startsWith(prefix)) return "";
+	return toolName.slice(prefix.length);
 }
 
 /** The plugin locations of a hook run: PLUGIN_ROOT and PLUGIN_DATA, both injected by Vibe. */
@@ -134,35 +139,6 @@ export function resolveEnv(env: NodeJS.ProcessEnv = process.env): HookEnv {
 		);
 	}
 	return { pluginRoot: env.PLUGIN_ROOT ?? findPluginRoot(), pluginDataDir };
-}
-
-/**
- * Finds the plugin root by walking up from a directory until a plugin.json is
- * found. Works from both the src/ and the dist/ layouts of the adapter.
- */
-export function findPluginRoot(
-	startDir: string = dirname(fileURLToPath(import.meta.url)),
-): string {
-	let dir = startDir;
-	for (;;) {
-		if (existsSync(join(dir, "plugin.json"))) return dir;
-		const parent = dirname(dir);
-		if (parent === dir) {
-			throw new Error(`holocron: no plugin.json found above ${startDir}.`);
-		}
-		dir = parent;
-	}
-}
-
-/** The core write service of one hook run; core messages are diagnostics on stderr. */
-function createService(env: HookEnv): HolocronService {
-	return new HolocronService({
-		configPath: configPathFor(env.pluginDataDir),
-		operations: VIBE_OPERATIONS,
-		notify: (message) => {
-			process.stderr.write(`[holocron:${message.type}] ${message.content}\n`);
-		},
-	});
 }
 
 /**
@@ -203,98 +179,6 @@ export async function handleSessionStart(
 	const state = existing ?? emptySessionState(sessionId);
 	await saveSessionState(env.pluginDataDir, { ...state, armed: true });
 	return { output: undefined };
-}
-
-/**
- * The id prefix of the compaction checkpoint entries the Vibe 3.2.7 session
- * journal projects for compactions (`checkpoint-compaction-<compaction id>`,
- * `kind: "compaction"`; see the decision artifact
- * /tmp/holocron-compaction-decision.md, section 2). This prefix together with
- * the terminal `generationStatus: "completed"` is the detection contract to
- * re-verify on any Vibe upgrade.
- */
-export const COMPACTION_CHECKPOINT_PREFIX = "checkpoint-compaction-";
-
-/** Maximum nesting depth of the recursive journal scan (a fail-safe bound). */
-const JOURNAL_SCAN_MAX_DEPTH = 10;
-
-/**
- * The last completed compaction checkpoint entry id found in one parsed journal
- * record, in depth-first document order, or null. Journal records wrap the
- * projection deltas (`payload.delta[].entry`), so the scan walks objects and
- * arrays recursively instead of assuming one fixed nesting. Only entries whose
- * `id` starts with `COMPACTION_CHECKPOINT_PREFIX` and whose `generationStatus`
- * is `"completed"` match: an `in_progress` entry alone never matches.
- */
-function lastCompactionEntryIdIn(value: unknown, depth = 0): string | null {
-	if (
-		depth > JOURNAL_SCAN_MAX_DEPTH ||
-		typeof value !== "object" ||
-		value === null
-	) {
-		return null;
-	}
-	if (Array.isArray(value)) {
-		let found: string | null = null;
-		for (const item of value) {
-			const id = lastCompactionEntryIdIn(item, depth + 1);
-			if (id !== null) found = id;
-		}
-		return found;
-	}
-	const record = value as Record<string, unknown>;
-	const id = record.id;
-	if (
-		typeof id === "string" &&
-		id.startsWith(COMPACTION_CHECKPOINT_PREFIX) &&
-		record.generationStatus === "completed"
-	) {
-		return id;
-	}
-	let found: string | null = null;
-	for (const key of Object.keys(record)) {
-		const nested = lastCompactionEntryIdIn(record[key], depth + 1);
-		if (nested !== null) found = nested;
-	}
-	return found;
-}
-
-/**
- * The id of the newest completed compaction checkpoint entry in the durable
- * session journal under `transcript_path` (`<transcript_path>/journal/*.jsonl`,
- * an append-only JSONL journal), or null. The journal is append-only, so the
- * last match in scan order (files sorted by name, lines in order) is the
- * newest entry.
- *
- * Fail safe: an absent or empty `transcript_path`, a missing, empty or
- * malformed journal, or any read or parse error returns null — detection never
- * throws and never re-arms on its own (a missed detection costs at most one
- * un-injected turn; the next `pre_agent` scans again).
- */
-async function newestCompletedCompactionEntryId(
-	rawTranscriptPath: unknown,
-): Promise<string | null> {
-	if (typeof rawTranscriptPath !== "string" || rawTranscriptPath === "") {
-		return null;
-	}
-	try {
-		const journalDir = join(rawTranscriptPath, "journal");
-		const names = await readdir(journalDir);
-		let newest: string | null = null;
-		const files = names.filter((name) => name.endsWith(".jsonl")).sort();
-		for (const name of files) {
-			const text = await readFile(join(journalDir, name), "utf8");
-			for (const line of splitLines(text)) {
-				if (line.trim() === "") continue;
-				const id = lastCompactionEntryIdIn(JSON.parse(line));
-				if (id !== null) newest = id;
-			}
-		}
-		return newest;
-	} catch {
-		// A missing, unreadable or malformed journal degrades to no detection.
-		return null;
-	}
 }
 
 /**
@@ -392,7 +276,10 @@ async function captureUserPrompt(
 	sessionId: string,
 ): Promise<HookResult> {
 	const rawPrompt = payload.prompt;
-	const prompt = typeof rawPrompt === "string" ? rawPrompt.trim() : "";
+	if (typeof rawPrompt !== "string") {
+		throw new Error("holocron hook: payload prompt must be a string.");
+	}
+	const prompt = rawPrompt.trim();
 	const state = await loadSessionState(env.pluginDataDir, sessionId);
 	// T6-F2: observe the session journal for a newer completed compaction
 	// checkpoint (see newestCompletedCompactionEntryId). A failed detection
@@ -409,9 +296,12 @@ async function captureUserPrompt(
 	const armed = rearmedByCompaction || (state?.armed ?? true);
 	let message: ServiceMessage | undefined;
 	if (armed) {
-		const service = createService(env);
-		await service.start({ kind: "main", sessionId }, false);
-		message = await service.startupMessage(prompt);
+		const session = new HolocronSession({
+			configPath: configPathFor(env.pluginDataDir),
+			operations: VIBE_OPERATIONS,
+		});
+		await session.start({ kind: "main", sessionId }, false);
+		message = await session.startupMessage(prompt);
 	}
 	const base = state ?? emptySessionState(sessionId);
 	const captured = prompt === "" ? base : appendInput(base, prompt);
@@ -642,12 +532,19 @@ async function main(argv: readonly string[]): Promise<number> {
 	const raw = await readStdin();
 	let payload: VibeHookPayload = {};
 	if (raw.trim() !== "") {
+		let parsed: unknown;
 		try {
-			payload = JSON.parse(raw) as VibeHookPayload;
+			parsed = JSON.parse(raw);
 		} catch {
 			process.stderr.write("holocron hook: stdin is not valid JSON.\n");
 			return 1;
 		}
+		const record = asRecord(parsed);
+		if (record === undefined) {
+			process.stderr.write("holocron hook: stdin JSON must be an object.\n");
+			return 1;
+		}
+		payload = record;
 	}
 	// `main` receives `process.argv.slice(2)`, so the subcommand is argv[0].
 	const subcommand = argv[0] ?? subcommandOf(payload.hook_event_name);

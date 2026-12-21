@@ -1,21 +1,13 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { existsSync } from "node:fs";
-import {
-	chmod,
-	lstat,
-	mkdir,
-	readdir,
-	readFile,
-	readlink,
-	symlink,
-	writeFile,
-} from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeConfig } from "../../../src/core/config.ts";
 import { setupInstruction } from "../../../src/core/session.ts";
+import * as storage from "../../../src/core/storage.ts";
 import {
 	CONTEXT_ARGUMENT,
 	configPathFor,
@@ -38,6 +30,10 @@ import {
 	saveSessionState,
 	statePathFor,
 } from "../../../src/adapters/vibe/state.ts";
+import {
+	type MemoryTreeEntry,
+	snapshotMemoryTree,
+} from "../../helpers/snapshot.ts";
 import {
 	cleanupTempMemories,
 	withTempMemory,
@@ -270,60 +266,6 @@ function textOf(result: unknown): string {
 	return content?.[0]?.text ?? "";
 }
 
-/** One entry of a recursive memory-tree snapshot (see `snapshotMemoryTree`). */
-interface MemoryTreeEntry {
-	readonly relativePath: string;
-	readonly kind: "file" | "directory" | "symlink" | "other";
-	readonly contentBase64: string;
-}
-
-/**
- * A recursive, sorted snapshot of every descendant of `root` (test-only; the
- * D-2 audit finding): each entry carries the posix-style relative path, the
- * kind and the content as base64. Regular files are read as raw bytes;
- * directories (including empty ones) and dotfiles are recorded with empty
- * content; symlinks are recorded from `readlink` without being followed.
- * Comparing two snapshots proves that every memory byte is unchanged, not
- * only the directory names.
- */
-async function snapshotMemoryTree(root: string): Promise<MemoryTreeEntry[]> {
-	const entries: MemoryTreeEntry[] = [];
-	const walk = async (dir: string, prefix: string): Promise<void> => {
-		for (const name of await readdir(dir)) {
-			const full = join(dir, name);
-			const relativePath = prefix === "" ? name : `${prefix}/${name}`;
-			const stats = await lstat(full);
-			if (stats.isSymbolicLink()) {
-				const target = await readlink(full);
-				entries.push({
-					relativePath,
-					kind: "symlink",
-					contentBase64: Buffer.from(target, "utf8").toString("base64"),
-				});
-			} else if (stats.isDirectory()) {
-				entries.push({ relativePath, kind: "directory", contentBase64: "" });
-				await walk(full, relativePath);
-			} else if (stats.isFile()) {
-				const bytes = await readFile(full);
-				entries.push({
-					relativePath,
-					kind: "file",
-					contentBase64: bytes.toString("base64"),
-				});
-			} else {
-				entries.push({ relativePath, kind: "other", contentBase64: "" });
-			}
-		}
-	};
-	await walk(root, "");
-	entries.sort((a, b) => {
-		if (a.relativePath < b.relativePath) return -1;
-		if (a.relativePath > b.relativePath) return 1;
-		return 0;
-	});
-	return entries;
-}
-
 describe("holocron vibe pre_agent: first-prompt-only injection", () => {
 	test("the first prompt injects the shared rules and the index, then disarms", async () => {
 		await withScopedMemory(async (fixture) => {
@@ -385,11 +327,19 @@ describe("holocron vibe pre_agent: first-prompt-only injection", () => {
 
 	test("a session start source re-arms: clear, resume and fork inject again", async () => {
 		await withScopedMemory(async (fixture) => {
+			await saveSessionState(fixture.pluginDataDir, {
+				sessionId: "s1",
+				inputs: ["saved prompt"],
+				armed: false,
+				lastCompactionEntryId: null,
+				captureValid: true,
+				reportedLintCount: 0,
+			});
 			for (const source of ["clear", "resume", "fork"]) {
 				await handleSessionStart(sessionStart("s1", source), fixture.env);
-				expect(
-					(await loadSessionState(fixture.pluginDataDir, "s1"))?.armed,
-				).toBe(true);
+				const armedState = await loadSessionState(fixture.pluginDataDir, "s1");
+				expect(armedState?.armed).toBe(true);
+				expect(armedState?.captureValid).toBe(true);
 				const result = await handlePreAgent(
 					userPrompt("s1", `prompt after ${source}`),
 					fixture.env,
@@ -422,6 +372,14 @@ describe("holocron vibe pre_agent: first-prompt-only injection", () => {
 
 	test("hook-injected context is never captured as a user prompt", async () => {
 		await withScopedMemory(async (fixture) => {
+			await saveSessionState(fixture.pluginDataDir, {
+				sessionId: "s1",
+				inputs: ["existing quote"],
+				armed: false,
+				lastCompactionEntryId: null,
+				captureValid: true,
+				reportedLintCount: 0,
+			});
 			await handleSessionStart(sessionStart("s1"), fixture.env);
 			const before = await loadSessionState(fixture.pluginDataDir, "s1");
 			const result = await handlePreAgent(
@@ -439,6 +397,55 @@ describe("holocron vibe pre_agent: first-prompt-only injection", () => {
 			const after = await loadSessionState(fixture.pluginDataDir, "s1");
 			expect(after?.inputs).toEqual(before?.inputs);
 			expect(after?.armed).toBe(before?.armed);
+			expect(after?.captureValid).toBe(true);
+		});
+	});
+
+	test("an empty string user prompt preserves inputs and captureValid", async () => {
+		await withScopedMemory(async (fixture) => {
+			await saveSessionState(fixture.pluginDataDir, {
+				sessionId: "s1",
+				inputs: ["previous quote"],
+				armed: false,
+				lastCompactionEntryId: null,
+				captureValid: true,
+				reportedLintCount: 0,
+			});
+			const result = await handlePreAgent(userPrompt("s1", "   "), fixture.env);
+			expect(result.output).toBeUndefined();
+			expect(result.afterOutput).toBeUndefined();
+			const after = await loadSessionState(fixture.pluginDataDir, "s1");
+			expect(after?.inputs).toEqual(["previous quote"]);
+			expect(after?.captureValid).toBe(true);
+		});
+	});
+
+	test("a missing or non-string prompt on input_kind user fails closed and invalidates captureValid", async () => {
+		await withScopedMemory(async (fixture) => {
+			for (const badPrompt of [undefined, null, 42, { text: "nope" }]) {
+				await saveSessionState(fixture.pluginDataDir, {
+					sessionId: "s1",
+					inputs: ["old quote"],
+					armed: false,
+					lastCompactionEntryId: null,
+					captureValid: true,
+					reportedLintCount: 0,
+				});
+				await expect(
+					handlePreAgent(
+						{
+							hook_event_name: "pre_agent",
+							session_id: "s1",
+							input_kind: "user",
+							prompt: badPrompt,
+						},
+						fixture.env,
+					),
+				).rejects.toThrow("holocron hook: payload prompt must be a string.");
+				const after = await loadSessionState(fixture.pluginDataDir, "s1");
+				expect(after?.captureValid).toBe(false);
+				expect(after?.inputs).toEqual(["old quote"]);
+			}
 		});
 	});
 
@@ -816,6 +823,7 @@ describe("holocron vibe pre_agent: compaction rearm through the session journal 
 				const after = await loadSessionState(fixture.pluginDataDir, "s1");
 				expect(after?.inputs).toEqual(before?.inputs);
 				expect(after?.armed).toBe(before?.armed);
+				expect(after?.captureValid).toBe(before?.captureValid);
 				expect(after?.lastCompactionEntryId).toBeNull();
 				// The next genuine user turn detects the entry and re-arms.
 				const userTurn = await handlePreAgent(
@@ -1270,29 +1278,25 @@ describe("holocron vibe pre_agent: capture validity (D1)", () => {
 			let state = await loadSessionState(fixture.pluginDataDir, "s1");
 			expect(state?.inputs).toEqual(["sauvegarde ce fait", "nouveau message"]);
 			expect(state?.captureValid).toBe(true);
-			// Force the finalizer write to fail exactly once: pin Date.now so
-			// the atomic writer's temp name is predictable, and block that temp
-			// path with a read-only file. The atomic writer's cleanup removes
-			// the blocker, so the best-effort invalidating write that follows
-			// (same temp name) succeeds and persists captureValid:false.
-			const realNow = Date.now;
-			const FIXED = 1_700_000_000_000;
-			Date.now = () => FIXED;
+			// Force the finalizer write to fail exactly once via spyOn on
+			// writeFileAtomic (works as root and does not depend on temp naming).
+			const originalWriteFileAtomic = storage.writeFileAtomic;
+			const spy = spyOn(storage, "writeFileAtomic").mockImplementationOnce(
+				async () => {
+					throw new Error("injected finalizer write failure");
+				},
+			);
 			let beforeFinalizer: MemoryTreeEntry[] = [];
 			try {
-				const statePath = statePathFor(fixture.pluginDataDir, "s1");
-				const tempPath = join(
-					dirname(statePath),
-					`.${basename(statePath)}.${process.pid}.${FIXED}.tmp`,
-				);
-				await writeFile(tempPath, "blocker", "utf8");
-				await chmod(tempPath, 0o444);
 				// Complete recursive snapshot immediately before the finalizer;
-				// the fault setup above only touches the state directory.
+				// the fault setup above does not touch the memory directory.
 				beforeFinalizer = await snapshotMemoryTree(fixture.memoryDir);
-				await expect(result.afterOutput()).rejects.toThrow();
+				await expect(result.afterOutput()).rejects.toThrow(
+					"injected finalizer write failure",
+				);
 			} finally {
-				Date.now = realNow;
+				spy.mockRestore();
+				expect(storage.writeFileAtomic).toBe(originalWriteFileAtomic);
 			}
 			// Immediately after the rejected finalizer, every memory byte is
 			// still unchanged: the best-effort invalidation writes only the
@@ -1615,5 +1619,59 @@ describe("holocron vibe hook entry point", () => {
 		).toBe("deny");
 		const failed = await runHookProcess("pre-agent", "{}", env);
 		expect(failed.exitCode).toBe(1);
+	});
+
+	test("pre_tool and post_tool reject non-prefixed or foreign tool names", async () => {
+		await withFixture(async (fixture) => {
+			await saveSessionState(fixture.pluginDataDir, {
+				sessionId: "s1",
+				inputs: ["sauvegarde ce fait"],
+				armed: false,
+				lastCompactionEntryId: null,
+				captureValid: true,
+				reportedLintCount: 0,
+			});
+			for (const badTool of ["other.save", "save"]) {
+				const denied = await handlePreTool(
+					preToolPayload("s1", badTool, {}),
+					fixture.env,
+				);
+				expect(denied.decision).toBe("deny");
+				const post = await handlePostTool(
+					{
+						hook_event_name: "post_tool",
+						session_id: "s1",
+						tool_name: badTool,
+						tool_status: "success",
+					},
+					fixture.env,
+				);
+				expect(post.output).toBeUndefined();
+			}
+		});
+	});
+
+	test("stdin null without argv[0] exits 1 with an object error", async () => {
+		await withFixture(async (fixture) => {
+			const proc = Bun.spawn(
+				["bun", join(REPO_ROOT, "src", "adapters", "vibe", "hooks.ts")],
+				{
+					stdin: new Response("null"),
+					stdout: "pipe",
+					stderr: "pipe",
+					env: {
+						...process.env,
+						PLUGIN_DATA: fixture.pluginDataDir,
+						PLUGIN_ROOT: fixture.pluginRoot,
+					},
+				},
+			);
+			const [exitCode, stderr] = await Promise.all([
+				proc.exited,
+				new Response(proc.stderr).text(),
+			]);
+			expect(exitCode).toBe(1);
+			expect(stderr).toContain("stdin JSON must be an object");
+		});
 	});
 });

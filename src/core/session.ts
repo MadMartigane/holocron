@@ -52,6 +52,14 @@ const NOTICE_HINTS: Readonly<Record<"invalid" | "missing", string>> = {
 	missing: " Tell the user in one line, and write no memory until it exists.",
 };
 
+/** Whether a maintenance problem count is new and nonzero (worth reporting once). */
+export function shouldReportLintCount(
+	previousCount: number,
+	problemCount: number,
+): boolean {
+	return problemCount > 0 && problemCount !== previousCount;
+}
+
 /**
  * The session state of one harness session. Adapters drive it with `start`
  * (session start and session switch, main kind only), `rearm` (session
@@ -168,7 +176,7 @@ export class HolocronSession {
 	 * harness must be told: only a new nonzero count is reported, once.
 	 */
 	recordMaintenance(problemCount: number): boolean {
-		const report = problemCount > 0 && problemCount !== this.reportedLintCount;
+		const report = shouldReportLintCount(this.reportedLintCount, problemCount);
 		this.reportedLintCount = problemCount;
 		return report;
 	}

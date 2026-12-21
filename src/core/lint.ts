@@ -12,7 +12,6 @@ import {
 	DESCRIPTION_PROPERTY,
 	FILES,
 	FILE_EXTENSION,
-	FENCE_LINE,
 	FORMAT_PROPERTY,
 	FORMAT_VERSION,
 	FRONTMATTER_FENCE,
@@ -32,7 +31,12 @@ import {
 	knowledgeEntryProblem,
 	todoEntryProblem,
 } from "./entries.ts";
-import { frontmatterEnd, isDocumentNote, readFrontmatter } from "./markdown.ts";
+import {
+	fenceMask,
+	frontmatterEnd,
+	isDocumentNote,
+	readFrontmatter,
+} from "./markdown.ts";
 import { readOptionalFile, readOrEmpty, writeFileAtomic } from "./storage.ts";
 import { compareText, headingText, splitLines } from "./text.ts";
 
@@ -136,14 +140,10 @@ function unchanged(lines: readonly string[]): RepairPass {
 
 /** Each line split at its inline code spans, or undefined for a line inside or opening a fenced code block. */
 function splitProse(lines: readonly string[]): (string[] | undefined)[] {
-	let inFence = false;
-	return lines.map((line) => {
-		if (FENCE_LINE.test(line)) {
-			inFence = !inFence;
-			return undefined;
-		}
-		return inFence ? undefined : line.split(INLINE_CODE_SPLIT);
-	});
+	const masked = fenceMask(lines);
+	return lines.map((line, index) =>
+		masked[index] ? undefined : line.split(INLINE_CODE_SPLIT),
+	);
 }
 
 /** Repair: a file without `holocron-format` gets the declaration. Unclosed frontmatter is left for the user. */
@@ -166,12 +166,14 @@ function repairFormat(path: string, lines: readonly string[]): RepairPass {
 	return { lines: lines.toSpliced(1, 0, declaration), findings: [finding] };
 }
 
-/** Repair: a KNOWLEDGE or TODO date line with words after the date keeps only the leading YYYY-MM-DD. */
+/** Repair: a KNOWLEDGE or TODO date line with words after the date keeps only the leading YYYY-MM-DD, skipping fenced code blocks. */
 function repairDates(path: string, lines: readonly string[]): RepairPass {
 	if (path !== FILES.KNOWLEDGE && path !== FILES.TODO) return unchanged(lines);
 	const rule: LintRule = path === FILES.KNOWLEDGE ? "HL4" : "HL5";
 	const findings: LintFinding[] = [];
+	const masked = fenceMask(lines);
 	const repaired = lines.map((line, index) => {
+		if (masked[index]) return line;
 		const match = DATE_LINE_WITH_SUFFIX.exec(line);
 		if (match === null || match[1] === undefined) return line;
 		findings.push(

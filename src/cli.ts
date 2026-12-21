@@ -25,12 +25,19 @@
  */
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
+import {
+	asRecord,
+	entryFileOf,
+	memoryFileOf,
+	optionalString,
+	parseWriteContext,
+	requiredString,
+} from "./core/input.ts";
 import { formatLintReport } from "./core/lint.ts";
 import { maintain } from "./core/maintenance.ts";
-import type { WriteContext } from "./core/provenance.ts";
 import { HolocronService } from "./core/service.ts";
 import type { HolocronOperations } from "./core/session.ts";
-import type { EntryFile, MemoryFile } from "./core/types.ts";
+import { errorMessage } from "./core/text.ts";
 
 const USAGE = [
 	"usage: bun src/cli.ts lint <dataDir>",
@@ -69,79 +76,7 @@ async function runLint(directory: string | undefined): Promise<number> {
 // rpc --config <path>
 // ---------------------------------------------------------------------------
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
-}
-
-function requiredString(
-	params: Record<string, unknown>,
-	field: string,
-): string {
-	const value = params[field];
-	if (typeof value !== "string") {
-		throw new Error(`holocron rpc: ${field} must be a string.`);
-	}
-	return value;
-}
-
-function optionalString(
-	params: Record<string, unknown>,
-	field: string,
-): string | undefined {
-	const value = params[field];
-	if (value === undefined) return undefined;
-	if (typeof value !== "string") {
-		throw new Error(`holocron rpc: ${field} must be a string.`);
-	}
-	return value;
-}
-
-function memoryFileOf(value: unknown): MemoryFile {
-	if (value === "KNOWLEDGE" || value === "TODO" || value === "GLOSSARY") {
-		return value;
-	}
-	throw new Error("holocron rpc: file must be KNOWLEDGE, TODO or GLOSSARY.");
-}
-
-function entryFileOf(value: unknown): EntryFile {
-	if (value === "KNOWLEDGE" || value === "TODO") return value;
-	throw new Error("holocron rpc: file must be KNOWLEDGE or TODO.");
-}
-
-/**
- * Validates the trusted context of a write request. A missing or malformed
- * context is an operation error: the transport fails closed.
- */
-function writeContextOf(value: unknown): WriteContext {
-	const record = asRecord(value);
-	if (record === undefined) {
-		throw new Error("holocron rpc: a trusted context object is required.");
-	}
-	const { kind, sessionId, inputs } = record;
-	if (kind !== "main" && kind !== "subagent") {
-		throw new Error('holocron rpc: context.kind must be "main" or "subagent".');
-	}
-	if (typeof sessionId !== "string") {
-		throw new Error("holocron rpc: context.sessionId must be a string.");
-	}
-	if (!Array.isArray(inputs)) {
-		throw new Error(
-			"holocron rpc: context.inputs must be an array of strings.",
-		);
-	}
-	const strings: string[] = [];
-	for (const input of inputs) {
-		if (typeof input !== "string") {
-			throw new Error(
-				"holocron rpc: context.inputs must be an array of strings.",
-			);
-		}
-		strings.push(input);
-	}
-	return { kind, sessionId, inputs: strings };
-}
+const RPC_PREFIX = "holocron rpc";
 
 type RpcResponse = Record<string, unknown>;
 
@@ -162,50 +97,48 @@ async function handleRequest(
 		const params = asRecord(request.params) ?? {};
 		switch (request.method) {
 			case "index": {
-				const prompt = requiredString(params, "prompt");
+				const prompt = requiredString(params, "prompt", RPC_PREFIX);
 				return { id, result: { index: await service.index(prompt) } };
 			}
 			case "save": {
-				const context = writeContextOf(params.context);
-				await service.start(context, false);
+				const context = parseWriteContext(params.context, RPC_PREFIX);
 				const receipt = await service.save(context, {
-					quote: requiredString(params, "quote"),
-					file: memoryFileOf(params.file),
-					entry: optionalString(params, "entry"),
-					section: optionalString(params, "section"),
+					quote: requiredString(params, "quote", RPC_PREFIX),
+					file: memoryFileOf(params.file, RPC_PREFIX),
+					entry: optionalString(params, "entry", RPC_PREFIX),
+					section: optionalString(params, "section", RPC_PREFIX),
 				});
 				return { id, result: { receipt } };
 			}
 			case "edit": {
-				const context = writeContextOf(params.context);
-				await service.start(context, false);
+				const context = parseWriteContext(params.context, RPC_PREFIX);
 				const receipt = await service.edit(context, {
-					quote: requiredString(params, "quote"),
-					file: entryFileOf(params.file),
-					heading: requiredString(params, "heading"),
-					entry: requiredString(params, "entry"),
+					quote: requiredString(params, "quote", RPC_PREFIX),
+					file: entryFileOf(params.file, RPC_PREFIX),
+					heading: requiredString(params, "heading", RPC_PREFIX),
+					entry: requiredString(params, "entry", RPC_PREFIX),
 				});
 				return { id, result: { receipt } };
 			}
 			case "forget": {
-				const context = writeContextOf(params.context);
-				await service.start(context, false);
+				const context = parseWriteContext(params.context, RPC_PREFIX);
 				const file =
-					params.file === undefined ? undefined : entryFileOf(params.file);
+					params.file === undefined
+						? undefined
+						: entryFileOf(params.file, RPC_PREFIX);
 				const receipt = await service.forget(context, {
-					quote: requiredString(params, "quote"),
+					quote: requiredString(params, "quote", RPC_PREFIX),
 					file,
-					heading: optionalString(params, "heading"),
-					note: optionalString(params, "note"),
+					heading: optionalString(params, "heading", RPC_PREFIX),
+					note: optionalString(params, "note", RPC_PREFIX),
 				});
 				return { id, result: { receipt } };
 			}
 			case "setup": {
-				const context = writeContextOf(params.context);
-				await service.start(context, false);
+				const context = parseWriteContext(params.context, RPC_PREFIX);
 				const result = await service.setup(
 					context,
-					requiredString(params, "path"),
+					requiredString(params, "path", RPC_PREFIX),
 				);
 				return {
 					id,
@@ -223,7 +156,7 @@ async function handleRequest(
 	} catch (error) {
 		return {
 			id,
-			error: error instanceof Error ? error.message : String(error),
+			error: errorMessage(error),
 		};
 	}
 }
@@ -255,9 +188,6 @@ async function runRpc(args: readonly string[]): Promise<number> {
 			process.stderr.write(`[${message.type}] ${message.content}\n`);
 		},
 	});
-	// Load the initial configuration so index and lint work from the first
-	// request; write requests reload it from their own trusted context.
-	await service.start({ kind: "main", sessionId: "rpc" }, false);
 	const lines = createInterface({ input: process.stdin, terminal: false });
 	for await (const line of lines) {
 		if (line.trim() === "") continue;

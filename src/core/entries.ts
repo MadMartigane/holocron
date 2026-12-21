@@ -24,6 +24,7 @@ import {
 import {
 	appendEntry,
 	blockEnd,
+	fenceMask,
 	insertUnderSection,
 	lastNonBlankIndex,
 } from "./markdown.ts";
@@ -46,13 +47,15 @@ import {
 // KNOWLEDGE and TODO entries
 // ---------------------------------------------------------------------------
 
-/** The `###` entry blocks from line `from` on: each runs to the next heading of level 3 or higher. */
+/** The `###` entry blocks from line `from` on: each runs to the next heading of level 3 or higher, skipping fenced code blocks. */
 export function entryBlocks(
 	lines: readonly string[],
 	from: number,
 ): EntryBlock[] {
 	const blocks: EntryBlock[] = [];
+	const masked = fenceMask(lines);
 	for (let index = from; index < lines.length; index++) {
+		if (masked[index]) continue;
 		const line = lines[index];
 		if (line === undefined || headingLevel(line) !== ENTRY_HEADING_LEVEL)
 			continue;
@@ -229,18 +232,20 @@ export function knowledgeEntryProblem(
 ): string | undefined {
 	if (headingLevel(lines[0]) !== ENTRY_HEADING_LEVEL)
 		return 'it needs a "### <Topic>" heading on its first line';
-	if (!fieldValue(lines, DECISION_FIELD))
+	const masked = fenceMask(lines);
+	const prose = lines.filter((_, index) => !masked[index]);
+	if (!fieldValue(prose, DECISION_FIELD))
 		return `it needs a non-empty "${DECISION_FIELD}" line`;
-	if (!lines.some((line) => DATE_LINE.test(line)))
+	if (!prose.some((line) => DATE_LINE.test(line)))
 		return 'it needs a "- **Date**: YYYY-MM-DD" line';
-	const category = fieldValue(lines, CATEGORY_FIELD);
+	const category = fieldValue(prose, CATEGORY_FIELD);
 	if (
 		category !== undefined &&
 		!CATEGORIES.some((known) => known === category)
 	) {
 		return `"${CATEGORY_FIELD}" must be one of ${CATEGORIES.join(", ")}`;
 	}
-	const scope = fieldValue(lines, SCOPE_FIELD);
+	const scope = fieldValue(prose, SCOPE_FIELD);
 	if (scope !== undefined && scope !== ALL_SCOPE && !SCOPE_TAG.test(scope)) {
 		return `"${SCOPE_FIELD}" must be one scope tag (lowercase letters, digits and hyphens, starting with a letter) or ${ALL_SCOPE}`;
 	}
@@ -270,7 +275,9 @@ function assertKnowledgeEntry(
 export function todoEntryProblem(lines: readonly string[]): string | undefined {
 	if (headingLevel(lines[0]) !== ENTRY_HEADING_LEVEL)
 		return 'an entry starts with a "### <title>" heading';
-	if (!lines.some((line) => DATE_LINE.test(line)))
+	const masked = fenceMask(lines);
+	const prose = lines.filter((_, index) => !masked[index]);
+	if (!prose.some((line) => DATE_LINE.test(line)))
 		return 'an entry needs a "- **Date**: YYYY-MM-DD" line';
 	return undefined;
 }

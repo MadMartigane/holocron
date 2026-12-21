@@ -41,7 +41,7 @@ description = "Deny subagent and stateless holocron calls; overwrite the reserve
 [[hooks]]
 name = "write-maintenance"
 type = "post_tool"
-match = 're:plugin_holocron_holocron\.(save|edit|forget)'
+match = 're:^plugin_holocron_holocron\.(save|edit|forget)$'
 command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" post-tool'
 timeout = 60.0
 description = "After a successful save, edit or forget, run core maintenance and append only a new reportable lint notice to the tool result."

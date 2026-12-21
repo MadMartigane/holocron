@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig, writeConfig } from "../../src/core/config.ts";
 import {
@@ -422,6 +422,36 @@ describe("holocron forget", () => {
 		});
 	});
 
+	test("forget refuses symlinked parent directory and symlinked note file without touching targets", async () => {
+		await withService(async (fixture) => {
+			await withTempMemory(async (outside) => {
+				const outsideDir = join(outside, "dir");
+				await mkdir(outsideDir, { recursive: true });
+				const dirTarget = join(outsideDir, "secret.md");
+				const fileTarget = join(outside, "external.md");
+				await writeFile(dirTarget, "keep dir target\n", "utf8");
+				await writeFile(fileTarget, "keep file target\n", "utf8");
+				await symlink(outsideDir, join(fixture.memoryDir, "linkdir"));
+				await symlink(fileTarget, join(fixture.memoryDir, "linkfile.md"));
+				await startConfigured(fixture, ["oublie cette note"]);
+				await expect(
+					fixture.service.forget(mainContext(["oublie cette note"]), {
+						quote: "oublie cette note",
+						note: "linkdir/secret.md",
+					}),
+				).rejects.toThrow("is not a document note of the memory directory.");
+				await expect(
+					fixture.service.forget(mainContext(["oublie cette note"]), {
+						quote: "oublie cette note",
+						note: "linkfile.md",
+					}),
+				).rejects.toThrow("is not a document note of the memory directory.");
+				expect(await readFile(dirTarget, "utf8")).toBe("keep dir target\n");
+				expect(await readFile(fileTarget, "utf8")).toBe("keep file target\n");
+			});
+		});
+	});
+
 	test("an ambiguous forget target is refused", async () => {
 		await withService(async (fixture) => {
 			await startConfigured(fixture, ["oublie ce fait"]);
@@ -542,6 +572,31 @@ describe("holocron setup", () => {
 			).rejects.toThrow(
 				`holocron: already configured; edit ${fixture.configPath} to change the memory directory.`,
 			);
+		});
+	});
+
+	test("unstarted and concurrent setup calls refuse overwriting an existing config", async () => {
+		await withService(async (fixture) => {
+			const firstDir = join(fixture.memoryDir, "first-memory");
+			const secondDir = join(fixture.memoryDir, "second-memory");
+			const inputs = [`utilise ${firstDir} ou ${secondDir}`];
+			// Neither call called start() beforehand.
+			const results = await Promise.allSettled([
+				fixture.service.setup(mainContext(inputs), firstDir),
+				fixture.service.setup(mainContext(inputs), secondDir),
+			]);
+			const fulfilled = results.filter((r) => r.status === "fulfilled");
+			const rejected = results.filter((r) => r.status === "rejected");
+			expect(fulfilled).toHaveLength(1);
+			expect(rejected).toHaveLength(1);
+			expect(String((rejected[0] as PromiseRejectedResult).reason)).toContain(
+				`holocron: already configured; edit ${fixture.configPath} to change the memory directory.`,
+			);
+			const config = await loadConfig(fixture.configPath);
+			expect(config).toEqual({
+				dataDir: (fulfilled[0] as PromiseFulfilledResult<{ dataDir: string }>)
+					.value.dataDir,
+			});
 		});
 	});
 
