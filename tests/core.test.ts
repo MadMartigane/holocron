@@ -1,13 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
 	applyWrite,
 	assertWritableFormat,
 	buildIndex,
+	clipLine,
 	enqueueWrite,
+	fitIndex,
 	formatLintReport,
+	INDEX_LINE_MAX_CHARS,
+	INDEX_MAX_BYTES,
+	INDEX_MAX_LINES,
 	maintain,
 	messageTokens,
 	promptScope,
@@ -18,21 +22,19 @@ import {
 	todoSections,
 	writeFileAtomic,
 } from "../src/index.ts";
+import { createTempDirTracker } from "./helpers.ts";
 
 const CONCURRENT_APPENDS = 20;
 const TODAY = "2026-11-25";
 const FORMAT = "---\nholocron-format: 1\n---\n";
 
-const createdDirectories: string[] = [];
+const { makeTempDir, cleanup } = createTempDirTracker();
 
-afterAll(async () => {
-	await Promise.all(createdDirectories.map(directory => rm(directory, { recursive: true, force: true })));
-});
+afterAll(cleanup);
 
 /** A memory directory holding the given relative files. */
 async function memoryWith(files: Readonly<Record<string, string>>): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "holocron-test-"));
-	createdDirectories.push(directory);
+	const directory = await makeTempDir();
 	for (const [name, content] of Object.entries(files)) {
 		await mkdir(join(directory, dirname(name)), { recursive: true });
 		await writeFile(join(directory, name), content, "utf8");
@@ -203,6 +205,42 @@ describe("holocron index scope and behaviour", () => {
 
 	test("promptScope takes the first known tag and skips unknown ones", () => {
 		expect(promptScope("#unknown and #wp", ["pof", "wp"])).toBe("wp");
+	});
+});
+
+describe("holocron index budget", () => {
+	test("clipLine truncates lines longer than INDEX_LINE_MAX_CHARS", () => {
+		const short = "short line";
+		expect(clipLine(short)).toBe(short);
+
+		const long = "a".repeat(INDEX_LINE_MAX_CHARS + 50);
+		const clipped = clipLine(long);
+		expect(Array.from(clipped).length).toBe(INDEX_LINE_MAX_CHARS);
+		expect(clipped.endsWith("…")).toBe(true);
+	});
+
+	test("fitIndex truncates when body exceeds INDEX_MAX_LINES and notes omitted count", () => {
+		const header = ["# holocron", ""];
+		const footer = ["## Read on demand", "- KNOWLEDGE.md"];
+		const body = Array.from({ length: INDEX_MAX_LINES + 25 }, (_, i) => `- Entry ${i}`);
+		const fitted = fitIndex(header, body, footer);
+		expect(fitted.length).toBeLessThanOrEqual(INDEX_MAX_LINES);
+		const keptCount = fitted.filter(line => line.startsWith("- Entry ")).length;
+		const expectedOmitted = body.length - keptCount;
+		expect(fitted).toContain(`- … ${expectedOmitted} more lines omitted: read the files below`);
+		expect(fitted.slice(0, header.length)).toEqual(header);
+		expect(fitted.slice(-footer.length)).toEqual(footer);
+	});
+
+	test("fitIndex truncates when UTF-8 byte size exceeds INDEX_MAX_BYTES", () => {
+		const header = ["# holocron", ""];
+		const footer = ["## Read on demand", "- KNOWLEDGE.md"];
+		const body = Array.from({ length: 120 }, (_, i) => `- ${i} ${"é".repeat(160)}`);
+		expect(Buffer.byteLength([...header, ...body, ...footer].join("\n"), "utf8")).toBeGreaterThan(INDEX_MAX_BYTES);
+		const fitted = fitIndex(header, body, footer);
+		expect(Buffer.byteLength(fitted.join("\n"), "utf8")).toBeLessThanOrEqual(INDEX_MAX_BYTES);
+		const keptCount = fitted.filter(line => line.startsWith("- ") && !line.startsWith("- … ")).length;
+		expect(fitted).toContain(`- … ${body.length - keptCount} more lines omitted: read the files below`);
 	});
 });
 
@@ -429,6 +467,31 @@ describe("holocron lint", () => {
 		});
 		await maintain(directory);
 		expect(await readFile(join(directory, "INDEX.md"), "utf8")).toBe(legacyIndex);
+	});
+
+	test("repairDates leaves date suffixes inside fenced code blocks untouched", async () => {
+		const content = [
+			"---",
+			"holocron-format: 1",
+			"---",
+			"",
+			"# KNOWLEDGE",
+			"",
+			"## Entries",
+			"",
+			"### Example",
+			`- **Date**: ${TODAY}`,
+			"- **Decision**: Preserve fenced examples.",
+			"",
+			"```markdown",
+			"- **Date**: 2026-11-27 (jeudi)",
+			"```",
+			"",
+		].join("\n");
+		const directory = await memoryWith({ "KNOWLEDGE.md": content });
+		const result = await maintain(directory);
+		expect(result.repaired).toEqual([]);
+		expect(await readFile(join(directory, "KNOWLEDGE.md"), "utf8")).toBe(content);
 	});
 
 	test("the report lists the repaired, then the decisions, then the summary", () => {

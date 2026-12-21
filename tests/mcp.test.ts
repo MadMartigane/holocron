@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
 	EDIT_TOOL,
@@ -13,23 +12,13 @@ import {
 	SETUP_TOOL,
 } from "../src/index.ts";
 import type { JsonRpcResponse } from "../src/mcp.ts";
+import { cleanEnv, createTempDirTracker } from "./helpers.ts";
 
 const MCP_ENTRY = resolve(import.meta.dir, "../src/mcp.ts");
 const TODAY = "2026-11-25";
-const tempDirs: string[] = [];
+const { makeTempDir, cleanup } = createTempDirTracker();
 
-async function makeTempDir(): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "holocron-test-"));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop();
-		if (dir !== undefined) await rm(dir, { recursive: true, force: true });
-	}
-});
+afterEach(cleanup);
 
 interface McpClient {
 	sendRaw(line: string): void;
@@ -43,12 +32,11 @@ function spawnMcp(
 	args: readonly string[],
 	envOverrides: Record<string, string | undefined> = {},
 ): McpClient {
-	const env: Record<string, string | undefined> = { ...process.env, ...envOverrides };
 	const proc = Bun.spawn(["bun", MCP_ENTRY, ...args], {
 		stdin: "pipe",
 		stdout: "pipe",
 		stderr: "pipe",
-		env,
+		env: cleanEnv(envOverrides),
 	});
 
 	const decoder = new TextDecoder();
@@ -404,6 +392,15 @@ describe("holocron MCP stdio server", () => {
 			);
 			expect(setupRes.isError).toBe(true);
 			expect(setupRes.text).toBe(REFUSAL_NOT_MAIN);
+
+			const lintRes = toolResult(
+				await client.request(3, "tools/call", {
+					name: LINT_TOOL,
+					arguments: {},
+				}),
+			);
+			expect(lintRes.isError).toBe(true);
+			expect(lintRes.text).toBe(REFUSAL_NOT_MAIN);
 		} finally {
 			const { exitCode } = await client.close();
 			expect(exitCode).toBe(0);

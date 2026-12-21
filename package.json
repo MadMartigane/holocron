@@ -15,5 +15,10 @@
     "typecheck": "tsc --noEmit",
     "lint": "bun ./src/cli.ts lint",
     "mcp": "bun ./src/mcp.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
   }
 }

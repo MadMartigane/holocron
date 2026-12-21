@@ -1,23 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
 import { ProvenanceStore } from "../src/index.ts";
+import { createTempDirTracker } from "./helpers.ts";
 
-const tempDirs: string[] = [];
+const { makeTempDir: makeStateDir, cleanup } = createTempDirTracker();
 
-async function makeStateDir(): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "holocron-test-"));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop();
-		if (dir !== undefined) await rm(dir, { recursive: true, force: true });
-	}
-});
+afterEach(cleanup);
 
 describe("ProvenanceStore", () => {
 	test("missing state file fails closed", async () => {

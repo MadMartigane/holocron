@@ -1,9 +1,7 @@
 #!/usr/bin/env bun
-import { mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
-import { dataDirStatus, loadConfig, saveConfig } from "./config.ts";
-import type { HolocronOptions } from "./constants.ts";
+import { resolve } from "node:path";
+import { configureDataDir, dataDirStatus, loadConfig } from "./config.ts";
+import type { HolocronOptions, LintResult } from "./constants.ts";
 import { buildIndex } from "./index-builder.ts";
 import { formatLintReport, maintain } from "./lint.ts";
 import { runMcpStdio } from "./mcp.ts";
@@ -114,26 +112,25 @@ async function readStdinText(): Promise<string> {
 }
 
 async function runLintCommand(args: ParsedArgs, explicitDir: string | undefined): Promise<number> {
-	let targetDir: string;
+	let result: LintResult;
 	if (explicitDir !== undefined) {
-		targetDir = resolve(explicitDir);
+		result = await maintain(resolve(explicitDir));
 	} else {
-		const config = await loadConfig(args.configPath, args.dataDir);
-		const status = await dataDirStatus(config, args.configPath);
-		if ("problem" in status) {
-			console.error(status.message);
+		const service = createHolocronService(toOptions(args));
+		try {
+			result = await service.lint({ sessionKind: "main" });
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : String(error));
 			return 2;
 		}
-		targetDir = status.dataDir;
 	}
-	const result = await maintain(targetDir);
 	console.log(formatLintReport(result));
 	return result.problems.length > 0 ? 1 : 0;
 }
 
 async function runIndexCommand(args: ParsedArgs): Promise<number> {
 	const config = await loadConfig(args.configPath, args.dataDir);
-	const status = await dataDirStatus(config, args.configPath);
+	const status = await dataDirStatus(config, args.configPath, args.dataDir);
 	if ("problem" in status) {
 		console.error(status.message);
 		return 1;
@@ -147,16 +144,13 @@ async function runSetupCommand(args: ParsedArgs, rawPath: string | undefined): P
 		console.error("usage: holocron setup <path>");
 		return 2;
 	}
-	const expanded = rawPath.trim().replace(/^~(?=$|\/)/, homedir());
-	if (!isAbsolute(expanded)) {
-		console.error("holocron: give an absolute path or a path starting with ~.");
+	try {
+		console.log(await configureDataDir(rawPath, args.configPath));
+		return 0;
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
 		return 2;
 	}
-	const dataDir = resolve(expanded);
-	await mkdir(dataDir, { recursive: true });
-	await saveConfig(dataDir, args.configPath);
-	console.log(`holocron · dossier mémoire : ${dataDir}`);
-	return 0;
 }
 
 async function runRecordInputCommand(args: ParsedArgs, rest: readonly string[]): Promise<number> {
@@ -282,6 +276,10 @@ async function main(): Promise<number> {
 			}
 			return runAgyPreInvocationHook(args);
 		case "mcp":
+			if (args.session !== undefined) {
+				console.error('holocron mcp: unknown argument "--session"');
+				return 2;
+			}
 			await runMcpStdio(toOptions(args));
 			return 0;
 		default:

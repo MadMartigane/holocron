@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	createHolocronService,
+	dataDirStatus,
 	defaultConfigPath,
 	loadConfig,
 	REFUSAL_NOT_MAIN,
@@ -11,22 +11,12 @@ import {
 	saveConfig,
 	SETUP_INSTRUCTION,
 } from "../src/index.ts";
+import { createTempDirTracker } from "./helpers.ts";
 
 const TODAY = "2026-11-25";
-const tempDirs: string[] = [];
+const { makeTempDir, cleanup } = createTempDirTracker();
 
-async function makeTempDir(): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "holocron-test-"));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop();
-		if (dir !== undefined) await rm(dir, { recursive: true, force: true });
-	}
-});
+afterEach(cleanup);
 
 async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
 	const saved: Record<string, string | undefined> = {};
@@ -89,8 +79,22 @@ describe("config resolution precedence", () => {
 		);
 	});
 
-	test("relative dataDir override is invalid", async () => {
+	test("relative dataDir override is invalid and reports the override source", async () => {
 		expect(await loadConfig(undefined, "relative/path")).toBe("invalid");
+
+		const argStatus = await dataDirStatus("invalid", "/tmp/unused.json", "relative/arg");
+		expect(argStatus).toEqual({
+			problem: "invalid",
+			message: 'holocron: --data-dir "relative/arg" must be an absolute path.',
+		});
+
+		await withEnv({ HOLOCRON_DATA_DIR: "relative/env" }, async () => {
+			const envStatus = await dataDirStatus("invalid", "/tmp/unused.json");
+			expect(envStatus).toEqual({
+				problem: "invalid",
+				message: 'holocron: HOLOCRON_DATA_DIR "relative/env" must be an absolute path.',
+			});
+		});
 	});
 });
 
@@ -195,6 +199,17 @@ describe("HolocronService", () => {
 		await expect(
 			service.forget({ quote: "note this", note: "../secret.md" }, { conversationId: "c1" }),
 		).rejects.toThrow("is not a document note of the memory directory");
+
+		// Directory symlink escape refusal
+		const outsideDir = join(root, "outside");
+		await mkdir(outsideDir, { recursive: true });
+		const outsideNote = join(outsideDir, "victim.md");
+		await writeFile(outsideNote, "do not delete\n", "utf8");
+		await symlink(outsideDir, join(dataDir, "notes"));
+		await expect(
+			service.forget({ quote: "note this", note: "notes/victim.md" }, { conversationId: "c1" }),
+		).rejects.toThrow("resolves outside the memory directory");
+		expect(await readFile(outsideNote, "utf8")).toBe("do not delete\n");
 
 		// Nonexistent note
 		await expect(

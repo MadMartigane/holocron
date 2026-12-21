@@ -118,8 +118,10 @@ export function repairFormat(path: string, lines: readonly string[]): RepairPass
 export function repairDates(path: string, lines: readonly string[]): RepairPass {
 	if (path !== FILES.KNOWLEDGE && path !== FILES.TODO) return unchanged(lines);
 	const rule: LintRule = path === FILES.KNOWLEDGE ? "HL4" : "HL5";
+	const prose = splitProse(lines);
 	const findings: LintFinding[] = [];
 	const repaired = lines.map((line, index) => {
+		if (prose[index] === undefined) return line;
 		const match = DATE_LINE_WITH_SUFFIX.exec(line);
 		if (match === null) return line;
 		findings.push(findingAt(path, index + 1, rule, "cut the date line to its YYYY-MM-DD"));

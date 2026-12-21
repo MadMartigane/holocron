@@ -1,7 +1,6 @@
-import { mkdir, rm } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
-import { dataDirStatus, defaultConfigPath, loadConfig, saveConfig } from "./config.ts";
+import { realpath, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { configureDataDir, dataDirStatus, defaultConfigPath, loadConfig } from "./config.ts";
 import {
 	FILES,
 	NOTICE_HINTS,
@@ -42,7 +41,7 @@ export interface HolocronService {
 	edit(input: EditInput, ctx?: CallContext): Promise<string>;
 	forget(input: ForgetInput, ctx?: CallContext): Promise<string>;
 	setup(dataDir: string, ctx?: CallContext): Promise<string>;
-	lint(): Promise<LintResult>;
+	lint(ctx?: CallContext): Promise<LintResult>;
 	nextStartupNotice(conversationId: string, prompt: string): Promise<StartupNotice | undefined>;
 }
 
@@ -63,7 +62,7 @@ export function createHolocronService(options: HolocronOptions = {}): HolocronSe
 
 	async function requireDataDir(): Promise<string> {
 		const config = await loadConfig(configPath, dataDirOverride);
-		const status = await dataDirStatus(config, configPath);
+		const status = await dataDirStatus(config, configPath, dataDirOverride);
 		if ("problem" in status) throw new Error(status.message);
 		return status.dataDir;
 	}
@@ -119,6 +118,20 @@ export function createHolocronService(options: HolocronOptions = {}): HolocronSe
 		if (target.kind === "note") {
 			const relativePath = notePath(dataDir, target.note);
 			const path = join(dataDir, relativePath);
+			const realDataDir = await realpath(dataDir);
+			let realParent: string;
+			try {
+				realParent = await realpath(dirname(path));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+					throw new Error(`holocron: note "${relativePath}" not found.`);
+				}
+				throw error;
+			}
+			const realRel = relative(realDataDir, realParent);
+			if (isAbsolute(realRel) || realRel === ".." || realRel.startsWith(`..${sep}`)) {
+				throw new Error(`holocron: "${target.note}" resolves outside the memory directory.`);
+			}
 			if (!(await statOrUndefined(path))?.isFile()) throw new Error(`holocron: note "${relativePath}" not found.`);
 			await enqueueWrite(() => rm(path));
 			await runMaintenance(dataDir);
@@ -144,15 +157,11 @@ export function createHolocronService(options: HolocronOptions = {}): HolocronSe
 				`holocron: refused, the path must be typed as a whole word in one of the user's last ${RECENT_INPUTS} messages.`,
 			);
 		}
-		const expanded = typed.replace(/^~(?=$|\/)/, homedir());
-		if (!isAbsolute(expanded)) throw new Error("holocron: give an absolute path or a path starting with ~.");
-		const dataDir = resolve(expanded);
-		await mkdir(dataDir, { recursive: true });
-		await saveConfig(dataDir, configPath);
-		return `holocron · dossier mémoire : ${dataDir}`;
+		return await configureDataDir(typed, configPath);
 	}
 
-	async function lint(): Promise<LintResult> {
+	async function lint(ctx?: CallContext): Promise<LintResult> {
+		assertMainSession(ctx);
 		const dataDir = await requireDataDir();
 		const result = await enqueueWrite(() => maintain(dataDir));
 		await provenance.resetLintNotice(result.problems.length);
@@ -169,7 +178,7 @@ export function createHolocronService(options: HolocronOptions = {}): HolocronSe
 		}
 
 		if (config !== null) {
-			const status = await dataDirStatus(config, configPath);
+			const status = await dataDirStatus(config, configPath, dataDirOverride);
 			if ("problem" in status && status.problem !== "unset" && !session.noticeInjected) {
 				await provenance.markSessionFlag(conversationId, "noticeInjected", true);
 				return { kind: "notice", content: status.message + NOTICE_HINTS[status.problem] };

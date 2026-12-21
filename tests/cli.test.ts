@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
 	ProvenanceStore,
@@ -9,24 +8,14 @@ import {
 	saveConfig,
 } from "../src/index.ts";
 import type { JsonRpcResponse } from "../src/mcp.ts";
+import { cleanEnv, createTempDirTracker } from "./helpers.ts";
 
 const CLI_ENTRY = resolve(import.meta.dir, "../src/cli.ts");
 const MCP_ENTRY = resolve(import.meta.dir, "../src/mcp.ts");
 const TODAY = "2026-11-25";
-const tempDirs: string[] = [];
+const { makeTempDir, cleanup } = createTempDirTracker();
 
-async function makeTempDir(): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "holocron-test-"));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop();
-		if (dir !== undefined) await rm(dir, { recursive: true, force: true });
-	}
-});
+afterEach(cleanup);
 
 interface CliResult {
 	readonly exitCode: number;
@@ -43,7 +32,7 @@ async function runCli(
 		stdin: stdinText !== undefined ? "pipe" : "ignore",
 		stdout: "pipe",
 		stderr: "pipe",
-		env: { ...process.env, ...envOverrides },
+		env: cleanEnv(envOverrides),
 	});
 	if (stdinText !== undefined && proc.stdin) {
 		proc.stdin.write(stdinText);
@@ -134,6 +123,33 @@ describe("holocron CLI", () => {
 
 		const unsetConfig = await runCli(["lint", "--config", missingConfig]);
 		expect(unsetConfig.exitCode).toBe(2);
+	});
+
+	test("configured holocron lint clears pendingLintNotice while ad-hoc lint <dir> does not", async () => {
+		const root = await makeTempDir();
+		const configPath = join(root, "holocron.json");
+		const stateDir = join(root, "state");
+		const dataDir = join(root, "memory");
+		await seedMemory(dataDir);
+		await saveConfig(dataDir, configPath);
+
+		const store = new ProvenanceStore(stateDir);
+		await store.recordLintCount(1, dataDir);
+
+		const adHoc = await runCli(["lint", dataDir, "--state-dir", stateDir]);
+		expect(adHoc.exitCode).toBe(0);
+		expect(await store.consumePendingLintNotice()).toContain("1 problem(s)");
+
+		await store.recordLintCount(2, dataDir);
+		const configured = await runCli(["lint", "--config", configPath, "--state-dir", stateDir]);
+		expect(configured.exitCode).toBe(0);
+		expect(await store.consumePendingLintNotice()).toBeUndefined();
+	});
+
+	test("holocron mcp rejects --session with exit code 2", async () => {
+		const res = await runCli(["mcp", "--session", "foo"]);
+		expect(res.exitCode).toBe(2);
+		expect(res.stderr).toContain("--session");
 	});
 
 	test("index --prompt outputs scoped index ranking", async () => {
@@ -321,6 +337,7 @@ describe("holocron hook agy-pre-invocation", () => {
 				stdin: "pipe",
 				stdout: "pipe",
 				stderr: "pipe",
+				env: cleanEnv(),
 			},
 		);
 		mcp.stdin.write(

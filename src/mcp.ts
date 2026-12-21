@@ -296,7 +296,7 @@ async function callTool(
 			}
 			case LINT_TOOL: {
 				assertAllowedKeys(args, []);
-				return textResult(formatLintReport(await service.lint()));
+				return textResult(formatLintReport(await service.lint(ctx)));
 			}
 			default:
 				return errorResult(`holocron: unknown tool "${name}".`);
