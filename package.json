@@ -1,0 +1,24 @@
+{
+  "name": "holocron",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "holocron": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "check": "bun build ./src/cli.ts ./src/mcp.ts ./src/index.ts --target=bun --outdir=/tmp/holocron-build-check",
+    "typecheck": "tsc --noEmit",
+    "lint": "bun ./src/cli.ts lint",
+    "mcp": "bun ./src/mcp.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
