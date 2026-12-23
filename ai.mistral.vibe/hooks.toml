@@ -1,0 +1,47 @@
+# Hooks of the holocron Vibe plugin (the Agent Plugins 1.0 package at the
+# repository root). Hooks run in the plugin root with PLUGIN_ROOT and
+# PLUGIN_DATA in the environment; all state is written under PLUGIN_DATA,
+# never beside the plugin source.
+#
+# The qualified tool names below are derived in src/adapters/vibe/constants.ts
+# (plugin_<toolNamespace>_<mcpSource>.<tool>, the naming Vibe applies to a
+# plugin's MCP server) and pinned to this file by the contract tests in
+# tests/adapters/vibe/mcp.test.ts, so schemas, matchers, index text and skill
+# instructions cannot drift.
+
+[[hooks]]
+name = "session-arm"
+type = "session_start"
+command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" session-start'
+timeout = 10.0
+description = "Arm the holocron startup selection when a main session opens (startup, resume, clear or fork)."
+
+[[hooks]]
+name = "prompt-capture"
+type = "pre_agent"
+match = "main"
+command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" pre-agent'
+timeout = 15.0
+# Strict: a failed user capture (an error in the attempted capture or its
+# finalization) exits non-zero, which Vibe turns into a skipped turn. Strictness
+# is the immediate turn barrier only — it supplies no turn freshness; the
+# persisted `captureValid` bit records the capture outcome instead.
+strict = true
+description = "Capture genuine main-user prompts (the last three raw inputs) and inject the shared rules plus the core startup output on the first prompt of a session. A failed capture skips the turn."
+
+[[hooks]]
+name = "write-guard"
+type = "pre_tool"
+match = "plugin_holocron_holocron.*"
+command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" pre-tool'
+timeout = 10.0
+strict = true
+description = "Deny subagent and stateless holocron calls; overwrite the reserved context argument with the trusted session kind, session id and stored raw inputs."
+
+[[hooks]]
+name = "write-maintenance"
+type = "post_tool"
+match = 're:^plugin_holocron_holocron\.(save|edit|forget)$'
+command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" post-tool'
+timeout = 60.0
+description = "After a successful save, edit or forget, run core maintenance and append only a new reportable lint notice to the tool result."

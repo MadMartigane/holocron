@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Temporary files: logs, OS files, the atomic writer's .*.tmp files, leaked test directories
+*.log
+*.tmp
+*.temp
+.DS_Store
+/holocron-test-*/
+
+# Local holocron configuration: holds the user's real memory path, never commit it
+/holocron.json
+
+# Memory data: a real memory directory must never be committed at the repository root.
+# Canonical memory files:
+/KNOWLEDGE.md
+/TODO.md
+/GLOSSARY.md
+/INDEX.md
+# Document notes: any other root-level Markdown is memory data, not project documentation.
+/*.md
+!/README.md

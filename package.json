@@ -1,0 +1,30 @@
+{
+  "name": "holocron",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Holocron: agent memory kept as Markdown files in a user-chosen directory, with a shared Bun core and OMP/Vibe adapters.",
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "bun": ">=1.4.4 <1.5.0"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint --error-on-warnings .",
+    "format:check": "biome format .",
+    "build": "bun run build:cli && bun run build:omp && bun run build:vibe-mcp && bun run build:vibe-hooks",
+    "build:cli": "bun build ./src/cli.ts --target=bun --outfile=dist/cli.js",
+    "build:omp": "bun build ./src/adapters/omp/index.ts --target=bun --outfile=dist/omp/index.js",
+    "build:vibe-mcp": "bun build ./src/adapters/vibe/mcp.ts --target=bun --outfile=dist/vibe/mcp.js",
+    "build:vibe-hooks": "bun build ./src/adapters/vibe/hooks.ts --target=bun --outfile=dist/vibe/hooks.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/bun": "~1.4.4",
+    "typescript": "^7.1.2"
+  }
+}
