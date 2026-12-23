@@ -1,0 +1,5 @@
+{
+  "name": "holocron",
+  "version": "0.1.0",
+  "description": "holocron agent memory kept as Markdown files in a user-chosen directory: Antigravity (agy) plugin adapter over the shared Bun core."
+}

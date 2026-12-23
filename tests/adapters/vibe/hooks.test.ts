@@ -6,6 +6,7 @@ import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeConfig } from "../../../src/core/config.ts";
+import * as maintenance from "../../../src/core/maintenance.ts";
 import { setupInstruction } from "../../../src/core/session.ts";
 import * as storage from "../../../src/core/storage.ts";
 import {
@@ -1672,6 +1673,137 @@ describe("holocron vibe hook entry point", () => {
 			]);
 			expect(exitCode).toBe(1);
 			expect(stderr).toContain("stdin JSON must be an object");
+		});
+	});
+});
+
+describe("holocron vibe external literal naming anchors (T3)", () => {
+	test("pre_tool keys on the literal external name mcp_holocron.save", async () => {
+		await withFixture(async (fixture) => {
+			await saveSessionState(fixture.pluginDataDir, {
+				...emptyState("s1"),
+				inputs: ["sauvegarde ce fait"],
+				captureValid: true,
+			});
+			// A valid captured session gets the trusted context overwrite,
+			// driven by the literal external payload name.
+			const result = await handlePreTool(
+				preToolPayload("s1", "mcp_holocron.save", {
+					quote: "sauvegarde ce fait",
+					file: "KNOWLEDGE",
+					// A model-filled context must be overwritten, never trusted.
+					[CONTEXT_ARGUMENT]: {
+						kind: "main",
+						sessionId: "s1",
+						inputs: ["fabricated input"],
+					},
+				}),
+				fixture.env,
+			);
+			const hookOutput = result.hook_specific_output as Record<string, unknown>;
+			const toolInput = hookOutput.tool_input as Record<string, unknown>;
+			expect(toolInput.quote).toBe("sauvegarde ce fait");
+			expect(toolInput[CONTEXT_ARGUMENT]).toEqual({
+				kind: "main",
+				sessionId: "s1",
+				inputs: ["sauvegarde ce fait"],
+			});
+			// An unknown session is denied even with the literal external name.
+			const denied = await handlePreTool(
+				preToolPayload("unknown-session", "mcp_holocron.save", {
+					quote: "x",
+				}),
+				fixture.env,
+			);
+			expect(denied.decision).toBe("deny");
+			expect(String(denied.reason)).toContain(
+				"no trusted holocron session state",
+			);
+		});
+	});
+
+	test("post_tool maintenance keys on the literal external names", async () => {
+		await withFixture(
+			async (fixture) => {
+				await saveSessionState(fixture.pluginDataDir, {
+					...emptyState("s1"),
+					captureValid: true,
+				});
+				// Same interception pattern as the mcp.test.ts call-count
+				// regression: count the core maintenance runs.
+				const original = maintenance.maintain;
+				let maintainCalls = 0;
+				const spy = spyOn(maintenance, "maintain").mockImplementation(
+					async (dataDir: string) => {
+						maintainCalls++;
+						return original(dataDir);
+					},
+				);
+				try {
+					// Literal mcp_holocron.save success: exactly one maintenance.
+					const saved = await handlePostTool(
+						postToolPayload("s1", "mcp_holocron.save", "success"),
+						fixture.env,
+					);
+					expect(maintainCalls).toBe(1);
+					expect(additionalContext(saved.output)).toContain("problem(s)");
+					// Literal mcp_holocron.setup and mcp_holocron.lint: no maintenance.
+					const setup = await handlePostTool(
+						postToolPayload("s1", "mcp_holocron.setup", "success"),
+						fixture.env,
+					);
+					expect(setup.output).toBeUndefined();
+					const lint = await handlePostTool(
+						postToolPayload("s1", "mcp_holocron.lint", "success"),
+						fixture.env,
+					);
+					expect(lint.output).toBeUndefined();
+					expect(maintainCalls).toBe(1);
+				} finally {
+					spy.mockRestore();
+				}
+			},
+			{ problems: true },
+		);
+	});
+
+	test("the old plugin_holocron_holocron.save name is not a holocron tool (fail closed)", async () => {
+		await withFixture(async (fixture) => {
+			// A fully valid captured session: the old derivation's name is still
+			// denied, proving the guard keys on the external mcp_ name.
+			await saveSessionState(fixture.pluginDataDir, {
+				...emptyState("s1"),
+				inputs: ["sauvegarde ce fait"],
+				captureValid: true,
+			});
+			const denied = await handlePreTool(
+				preToolPayload("s1", "plugin_holocron_holocron.save", {
+					quote: "sauvegarde ce fait",
+					file: "KNOWLEDGE",
+				}),
+				fixture.env,
+			);
+			expect(denied.decision).toBe("deny");
+			expect(String(denied.reason)).toContain("unknown holocron tool");
+			// The post-tool hook ignores the old name too: no maintenance.
+			const original = maintenance.maintain;
+			let maintainCalls = 0;
+			const spy = spyOn(maintenance, "maintain").mockImplementation(
+				async (dataDir: string) => {
+					maintainCalls++;
+					return original(dataDir);
+				},
+			);
+			try {
+				const post = await handlePostTool(
+					postToolPayload("s1", "plugin_holocron_holocron.save", "success"),
+					fixture.env,
+				);
+				expect(post.output).toBeUndefined();
+				expect(maintainCalls).toBe(0);
+			} finally {
+				spy.mockRestore();
+			}
 		});
 	});
 });

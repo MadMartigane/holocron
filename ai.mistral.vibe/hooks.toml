@@ -4,10 +4,10 @@
 # never beside the plugin source.
 #
 # The qualified tool names below are derived in src/adapters/vibe/constants.ts
-# (plugin_<toolNamespace>_<mcpSource>.<tool>, the naming Vibe applies to a
-# plugin's MCP server) and pinned to this file by the contract tests in
-# tests/adapters/vibe/mcp.test.ts, so schemas, matchers, index text and skill
-# instructions cannot drift.
+# (mcp_<server>.<tool>, the unified Vibe 3.2.7 runtime naming of a plugin's
+# MCP server, with the server named by the mcp.json source id) and pinned to
+# this file by the contract tests in tests/adapters/vibe/mcp.test.ts, so
+# schemas, matchers, index text and skill instructions cannot drift.
 
 [[hooks]]
 name = "session-arm"
@@ -32,7 +32,7 @@ description = "Capture genuine main-user prompts (the last three raw inputs) and
 [[hooks]]
 name = "write-guard"
 type = "pre_tool"
-match = "plugin_holocron_holocron.*"
+match = "mcp_holocron.*"
 command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" pre-tool'
 timeout = 10.0
 strict = true
@@ -41,7 +41,7 @@ description = "Deny subagent and stateless holocron calls; overwrite the reserve
 [[hooks]]
 name = "write-maintenance"
 type = "post_tool"
-match = 're:^plugin_holocron_holocron\.(save|edit|forget)$'
+match = 're:^mcp_holocron\.(save|edit|forget)$'
 command = 'bun "$PLUGIN_ROOT/src/adapters/vibe/hooks.ts" post-tool'
 timeout = 60.0
 description = "After a successful save, edit or forget, run core maintenance and append only a new reportable lint notice to the tool result."

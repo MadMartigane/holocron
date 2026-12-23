@@ -2,17 +2,27 @@
  * Fixed names and paths of the Vibe plugin adapter.
  *
  * The repository root is a `holocron` Agent Plugins 1.0 package (plugin.json).
- * Vibe derives the tool group of a plugin's MCP server as
- * `plugin_<toolNamespace>_<sourceId>` (vibe/core/plugins/_naming.py,
- * `plugin_mcp_group_name`): with one MCP source and no collision with a claimed
- * namespace, the base name is kept, so the qualified tool names are
- * `<group>.<tool>`. Every name the adapter exposes — the MCP tool schemas, the
- * hook matchers in ai.mistral.vibe/hooks.toml, the index text and the skill
- * instructions — is derived here, so they cannot drift: the contract tests pin
- * the manifests and the skill to these constants.
+ * In the unified Vibe 3.2.7 runtime the tool group of a plugin's MCP server is
+ * derived as `mcp_<server>` (local-harness
+ * `mistralai_vibe_local_harness/vibe/_mcp_naming.py:153-180` `_group_names`;
+ * same rule in `vibe/app_server/_mcp_naming.py:41`), where the server name is
+ * the mcp.json source id: the plugin server is named `holocron`
+ * (`vibe/app_server/_plugin_mcp.py:314-336` `_catalog_names` resolves catalog
+ * names with `base_name=definition.source_id`;
+ * `vibe/app_server/_runtime.py:1117-1131` feeds plugin servers into the
+ * unified runtime with `name=source.name`), so the group is `mcp_holocron`
+ * and the qualified tool names are `mcp_holocron.<tool>`. Hook payloads carry
+ * the qualified name as `tool_name` (`vibe/app_server/_hook_runner.py:538`)
+ * and hook selection matches against it
+ * (`vibe/app_server/_hook_matcher.py:84-95`). Every name the adapter exposes
+ * — the MCP tool schemas, the hook matchers in ai.mistral.vibe/hooks.toml,
+ * the index text and the skill instructions — is derived here, so they cannot
+ * drift: the contract tests pin the manifests and the skill to these
+ * constants.
  *
  * The adapter imports no Vibe package; the naming rules above are the verified
- * local Vibe 3.2.7 contract (see the task plan, T6 "Reuse").
+ * local Vibe 3.2.7 contract (see the task plan, T1 "Reuse" and architectural
+ * decision 2).
  */
 import { join } from "node:path";
 import type { HolocronOperations } from "../../core/session.ts";
@@ -27,11 +37,12 @@ export const TOOL_NAMESPACE = "holocron";
 export const MCP_SOURCE = "holocron";
 
 /**
- * The tool group Vibe derives for this plugin's MCP server:
- * `plugin_<namespace>_<source>`. With the single source `holocron` and no
- * collision with a claimed namespace, Vibe keeps the base name.
+ * The tool group Vibe derives for this plugin's MCP server in the unified
+ * runtime: `mcp_<server>`, where the server name is the mcp.json source id
+ * (`MCP_SOURCE`) — concretely `mcp_holocron`. `TOOL_NAMESPACE` stays declared
+ * for the plugin.json manifest pin but no longer feeds `TOOL_GROUP`.
  */
-export const TOOL_GROUP = `plugin_${TOOL_NAMESPACE}_${MCP_SOURCE}`;
+export const TOOL_GROUP = `mcp_${MCP_SOURCE}`;
 
 /** The leaf tool names the MCP server registers; Vibe qualifies them with `TOOL_GROUP`. */
 export const TOOL_NAMES = {

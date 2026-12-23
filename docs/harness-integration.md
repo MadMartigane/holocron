@@ -45,7 +45,7 @@ OMP registers the tools `holocron_save`, `holocron_edit`, `holocron_forget`,
 `holocron_setup` (all with `approval: "write"`, so OMP asks for approval before
 each write) and the command `/holocron-lint`.
 
-## Vibe: plugin installation, trusted folders and `/reload`
+## Vibe: plugin installation, trusted folders and `/reload-plugins`
 
 The repository root is a `holocron` Agent Plugins 1.0 package. Vibe 3.2.7
 discovers plugins in two locations (verified against the local Vibe 3.2.7
@@ -73,8 +73,25 @@ discovers plugins in two locations (verified against the local Vibe 3.2.7
   snapshot is read-only, run `bun install --frozen-lockfile` in the writable
   checkout **before** installing the plugin, so the dependencies are present
   where the plugin is loaded from.
-- **`/reload`**: after installing or updating the plugin, run `/reload` in Vibe
-  to pick it up without restarting the session.
+- **`/reload-plugins`**: after installing or updating the plugin, run
+  `/reload-plugins` in Vibe to pick it up without restarting the session.
+- **Fresh install (explicit and reproducible)**: the prerequisites are
+  Bun >= 1.4.4 on `PATH` and `bun install --frozen-lockfile` run in the
+  writable checkout **before first load** (the in-session plugin snapshot is
+  read-only, so the dependencies must be present where the plugin is loaded
+  from — see the read-only snapshot note above). Then copy or symlink the
+  checkout into one of the two scopes:
+
+  ```sh
+  # user-global scope (always discovered)
+  cp -r /path/to/holocron ~/.vibe/plugins/holocron
+  # project scope (requires a trusted folder)
+  cp -r /path/to/holocron <project>/.vibe/plugins/holocron
+  ```
+
+  After installing or updating, run `/reload-plugins`. Expected verification
+  signal: the Vibe tool list shows `mcp_holocron.save`, `mcp_holocron.edit`,
+  `mcp_holocron.forget`, `mcp_holocron.setup` and `mcp_holocron.lint`.
 
 The plugin declares one local stdio MCP server (`mcp.json`) launched as
 `bun ${PLUGIN_ROOT}/src/adapters/vibe/mcp.ts`, and four hooks
@@ -115,7 +132,8 @@ and `PLUGIN_DATA` in the environment:
   **no maintenance for that write** — there is no MCP fallback. Reliable
   inter-process concurrent writes remain deferred (see `docs/validation.md`).
 
-Vibe qualifies the MCP tools as `plugin_holocron_holocron.<tool>` and the plugin
+Vibe qualifies the MCP tools as `mcp_holocron.<tool>` (derivation rule
+`mcp_<server>`; server name = the `mcp.json` source id `holocron`) and the plugin
 skills as `<plugin>:<skill>`. **Specification deviation (documented, required by
 the Vibe 3.2.7 naming contract):** the user-invocable lint command is
 **`/holocron:holocron-lint`** (the qualified skill name `holocron:holocron-lint`
@@ -125,6 +143,14 @@ name, so the bare `/holocron-lint` is **not** invocable in Vibe. OMP retains
 (`rules/holocron.md`, `skills/holocron/SKILL.md`, `docs/format.md`) is
 harness-neutral and refers generically to "the lint command named in the
 holocron message", so it stays true in both harnesses.
+
+**MCP name-collision limit:** hook matchers receive qualified tool names, not
+server ownership. If another configured MCP server is also named `holocron`,
+Vibe prefers that server and skips the plugin's MCP server, while these hooks
+can still match its `mcp_holocron.*` tools. Do not configure a second MCP
+server named `holocron`. Removing this residual risk requires a runtime
+ownership identity in hook payloads; the naming correction alone does not
+provide it.
 
 Compaction rearm in Vibe is **observe-on-next-`pre_agent`**: Vibe 3.2.7 exposes
 no compaction hook, payload field or session-id change, so the hook scans the
@@ -144,6 +170,7 @@ configuration file holding one absolute `dataDir`:
 
 - OMP: `AGENT_DIR/holocron.json` (`PI_CODING_AGENT_DIR` or `~/.omp/agent`).
 - Vibe: `PLUGIN_DATA/holocron.json`.
+- Antigravity (`agy`): `PLUGIN_DATA/holocron.json`.
 - CLI: any configuration path passed with `rpc --config <path>`, or a directory
   argument to `lint <dataDir>`.
 
@@ -173,7 +200,7 @@ and refused writes). Sharing is **sequential only**: see the deferred limit in
 
 - **Unset configuration**: the first prompt asks once for the absolute path and
   names the setup operation (`holocron_setup` in OMP,
-  `plugin_holocron_holocron.setup` in Vibe); writes are refused until then.
+  `mcp_holocron.setup` in Vibe); writes are refused until then.
 - **Invalid configuration** (unreadable/malformed file, no absolute `dataDir`):
   a notice names the configuration file; writes are refused.
 - **Missing directory**: a notice names the directory; writes are refused until
@@ -189,7 +216,76 @@ and refused writes). Sharing is **sequential only**: see the deferred limit in
   denial or a skipped turn.
 - **Lint notices**: after a write, only a new nonzero lint problem count (or a
   maintenance failure) is reported, in one line, naming the harness's lint
-  command (`/holocron-lint` in OMP, `/holocron:holocron-lint` in Vibe). In Vibe
+  command (`/holocron-lint` in OMP, `/holocron:holocron-lint` in Vibe,
+  `holocron_lint` in Antigravity). In Vibe
   the notice is deduplicated through the one persisted count shared by
   explicit lint and the post-tool hook; OMP and the CLI use the service's
   in-memory count.
+
+## Antigravity (`agy`): native plugin installation
+
+The `agy-plugin/` subdirectory is a dedicated native Antigravity plugin
+(`plugin.json`, `hooks.json`, `mcp_config.json`, and symlinks to the shared
+`rules/` and `skills/`). Keeping it in its own directory prevents manifest
+collisions with other harnesses (such as Vibe's root `mcp.json`). It reuses
+`src/core/` with no changes to OMP or Vibe.
+
+### Prerequisites
+
+1. **Bun >= 1.4.4** on `PATH` (Antigravity does not bundle Bun).
+2. Install locked dependencies from the repository root before enabling the
+   plugin:
+
+   ```sh
+   bun install --frozen-lockfile
+   ```
+
+### Install
+
+Link `agy-plugin/` into `~/.gemini/config/plugins/holocron` (global). **Do not
+copy it**:
+
+```sh
+ln -s /path/to/holocron/agy-plugin ~/.gemini/config/plugins/holocron
+```
+
+This installation is symlink-only. The hook commands use `../src`, and
+`rules/` and `skills/` are relative symlinks; they require AGY's
+plugin-directory working directory and the original checkout to remain in
+place. Copying `agy-plugin/` alone leaves those targets unresolved. Re-verify
+this layout after Antigravity upgrades.
+
+Antigravity automatically discovers `hooks.json` and `mcp_config.json` inside
+`agy-plugin/` and provides `PLUGIN_ROOT` and `PLUGIN_DATA` to both the hooks
+and the MCP server.
+
+### Hooks and tools
+
+| Hook | Purpose |
+| --- | --- |
+| `SessionStart` | Arms startup injection for the current `conversationId` |
+| `PreInvocation` | On `invocationNum === 0`, captures `lastUserInput` (last 3 raw prompts per `conversationId`) and injects shared rules + index/setup notice once |
+| `PreToolUse` | Enforces `HOLOCRON_ALLOW_WRITES=0`, verifies a valid captured state exists, and overwrites `__holocron_context` with trusted session state |
+
+Exposed MCP tools: `holocron_save`, `holocron_edit`, `holocron_forget`,
+`holocron_setup`, `holocron_lint`.
+
+- The MCP server independently validates `__holocron_context` against
+  `PLUGIN_DATA/sessions/`, so it fails closed even if a user-level hook crashes.
+- Post-write maintenance runs in-process inside the MCP server
+  (`autoMaintenance: true`) because `agy`'s `PostToolUse` `overwriteResult`
+  replaces the full tool output without providing the original receipt.
+- On first use, `holocron` asks for the absolute path of the shared memory
+  directory and stores it in `PLUGIN_DATA/holocron.json` via `holocron_setup`.
+
+### Known limits in `agy`
+
+- Hook matching uses the observed AGY server names `holocron` and
+  `holocron_holocron`, plus exact tool names rather than arbitrary suffixes. A
+  foreign server reusing one of those exact names can still collide with the
+  plugin; do not configure another MCP server with either name.
+- Antigravity's hook payload does not document a `main`/`subagent` role field;
+  subagent write isolation relies on rule enforcement (and
+  `HOLOCRON_ALLOW_WRITES=0` as an opt-out).
+- Sharing one memory directory across OMP, Vibe and `agy` remains **sequential
+  only** until inter-process locking is added to `src/core/`.

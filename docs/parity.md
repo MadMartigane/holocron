@@ -74,11 +74,11 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
 
 | OMP reference (index.ts) | Core equivalent | Vibe equivalent |
 | --- | --- | --- |
-| Tool `holocron_save` | `HolocronService.save` (`src/core/service.ts`) | MCP tool `plugin_holocron_holocron.save` (`src/adapters/vibe/mcp.ts`) |
-| Tool `holocron_edit` | `HolocronService.edit` | MCP tool `plugin_holocron_holocron.edit` |
-| Tool `holocron_forget` | `HolocronService.forget` | MCP tool `plugin_holocron_holocron.forget` |
-| Tool `holocron_setup` | `HolocronService.setup` | MCP tool `plugin_holocron_holocron.setup` |
-| Command `/holocron-lint` | `HolocronService.lint` (`lintWithCount` + recording wrapper) + CLI `lint <dataDir>` (`src/cli.ts`) | MCP tool `plugin_holocron_holocron.lint` (`lintWithCount` + the shared persisted decision) + user skill `/holocron:holocron-lint` (see deviation below) |
+| Tool `holocron_save` | `HolocronService.save` (`src/core/service.ts`) | MCP tool `mcp_holocron.save` (`src/adapters/vibe/mcp.ts`) |
+| Tool `holocron_edit` | `HolocronService.edit` | MCP tool `mcp_holocron.edit` |
+| Tool `holocron_forget` | `HolocronService.forget` | MCP tool `mcp_holocron.forget` |
+| Tool `holocron_setup` | `HolocronService.setup` | MCP tool `mcp_holocron.setup` |
+| Command `/holocron-lint` | `HolocronService.lint` (`lintWithCount` + recording wrapper) + CLI `lint <dataDir>` (`src/cli.ts`) | MCP tool `mcp_holocron.lint` (`lintWithCount` + the shared persisted decision) + user skill `/holocron:holocron-lint` (see deviation below) |
 | Event `input` (interactive/RPC) | adapter captures the last three raw inputs (`RECENT_INPUTS`, `src/core/provenance.ts`) | `pre_agent` hook `prompt-capture` (`input_kind: "user"`, strict) captures them under `PLUGIN_DATA`; the persisted `captureValid` bit records whether the last attempted genuine-user capture finalized (D1 — error-path invalidation only, no turn freshness) |
 | Event `session_start` / `session_switch` | `HolocronService.start` (`src/core/session.ts`) | `session_start` hook `session-arm` |
 | Event `session_clear` / `session_compact` | `HolocronService.rearm` | `session_start` (clear/fork) re-arms; compaction is observed at the next `pre_agent` via the session journal (see below) |
@@ -101,9 +101,10 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
    hard-codes either command (pinned by contract tests); each harness's canonical
    notice names its own command.
 2. **Qualified tool names.** OMP registers `holocron_save` etc.; Vibe qualifies
-   the same leaf tools as `plugin_holocron_holocron.<tool>` (derived in
-   `src/adapters/vibe/constants.ts`, pinned by contract tests). The injected
-   index names whichever operations the harness exposes.
+   the same leaf tools as `mcp_holocron.<tool>` — derivation rule `mcp_<server>`,
+   with the server name taken from the `mcp.json` source id `holocron`
+   (`TOOL_GROUP` in `src/adapters/vibe/constants.ts`, pinned by contract
+   tests). The injected index names whichever operations the harness exposes.
 3. **Injection transport.** OMP injects through `before_agent_start` custom
    messages (`holocron.index` etc.); Vibe injects through the `pre_agent` hook's
    `additional_context`. Wording of the injected content is identical (same core

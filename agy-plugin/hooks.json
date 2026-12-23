@@ -1,0 +1,30 @@
+{
+  "holocron": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bun ../src/adapters/agy/hooks.ts session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bun ../src/adapters/agy/hooks.ts pre-invocation",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:call_mcp_tool|holocron(?:_holocron)?_(?:save|edit|forget|setup|lint))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun ../src/adapters/agy/hooks.ts pre-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

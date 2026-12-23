@@ -21,6 +21,7 @@ import {
 	HOOK_MATCH_MAIN_AGENT,
 	HOOK_MATCH_WRITE_TOOLS,
 	LINT_COMMAND,
+	MCP_SOURCE,
 	PLUGIN_NAME,
 	QUALIFIED_TOOLS,
 	SKILL_NAMES,
@@ -995,6 +996,67 @@ describe("holocron vibe plugin manifests", () => {
 				).toBe(
 					`holocron: the lint found 2 problem(s) in ${memoryDir}. Tell the user in one line to run ${VIBE_OPERATIONS.lintCommand}.`,
 				);
+			});
+		});
+	});
+});
+
+describe("holocron vibe external literal naming contract (T3)", () => {
+	test("the external Vibe 3.2.7 unified-runtime names are pinned literally", async () => {
+		// External literal anchors, independent of the derived constants: a
+		// future drift of TOOL_GROUP (e.g. back to a plugin_* derivation)
+		// fails here instead of silently re-deriving (T3).
+		expect(TOOL_GROUP).toBe("mcp_holocron");
+		expect(MCP_SOURCE).toBe("holocron");
+		expect(QUALIFIED_TOOLS.save).toBe("mcp_holocron.save");
+		expect(QUALIFIED_TOOLS.edit).toBe("mcp_holocron.edit");
+		expect(QUALIFIED_TOOLS.forget).toBe("mcp_holocron.forget");
+		expect(QUALIFIED_TOOLS.setup).toBe("mcp_holocron.setup");
+		expect(QUALIFIED_TOOLS.lint).toBe("mcp_holocron.lint");
+		expect(HOOK_MATCH_ALL_TOOLS).toBe("mcp_holocron.*");
+		expect(HOOK_MATCH_WRITE_TOOLS).toBe(
+			"re:^mcp_holocron\\.(save|edit|forget)$",
+		);
+
+		// The manifest matchers carry the same literals verbatim and never the
+		// old plugin_* derivation.
+		const hooksToml = await readFile(
+			join(REPO_ROOT, "ai.mistral.vibe", "hooks.toml"),
+			"utf8",
+		);
+		expect(hooksToml).toContain('match = "mcp_holocron.*"');
+		expect(hooksToml).toContain(
+			"match = 're:^mcp_holocron\\.(save|edit|forget)$'",
+		);
+		expect(hooksToml).not.toContain("plugin_holocron_holocron");
+
+		// The lint skill names the literal qualified lint tool.
+		const skill = await readFile(
+			join(REPO_ROOT, "skills", "holocron-lint", "SKILL.md"),
+			"utf8",
+		);
+		expect(skill).toContain("`mcp_holocron.lint`");
+		expect(skill).not.toContain("plugin_holocron_holocron");
+	});
+
+	test("the injected setup instruction and index name the literal external tools", async () => {
+		await withTempMemory(async (pluginDataDir) => {
+			await withTempMemory(async (memoryDir) => {
+				await writeConfig(configPathFor(pluginDataDir), memoryDir);
+				const service = new HolocronService({
+					configPath: configPathFor(pluginDataDir),
+					operations: VIBE_OPERATIONS,
+				});
+				await service.start({ kind: "main", sessionId: "literal-test" }, false);
+				// The setup instruction names the literal external setup tool.
+				expect(setupInstruction(VIBE_OPERATIONS.setup)).toContain(
+					"mcp_holocron.setup",
+				);
+				// The service index names the literal external write tools.
+				const index = await service.index("bonjour");
+				expect(index).toContain("mcp_holocron.save");
+				expect(index).toContain("mcp_holocron.edit");
+				expect(index).toContain("mcp_holocron.forget");
 			});
 		});
 	});

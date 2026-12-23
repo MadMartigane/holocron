@@ -13,11 +13,13 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome lint --error-on-warnings .",
     "format:check": "biome format .",
-    "build": "bun run build:cli && bun run build:omp && bun run build:vibe-mcp && bun run build:vibe-hooks",
+    "build": "bun run build:cli && bun run build:omp && bun run build:vibe-mcp && bun run build:vibe-hooks && bun run build:agy-mcp && bun run build:agy-hooks",
     "build:cli": "bun build ./src/cli.ts --target=bun --outfile=dist/cli.js",
     "build:omp": "bun build ./src/adapters/omp/index.ts --target=bun --outfile=dist/omp/index.js",
     "build:vibe-mcp": "bun build ./src/adapters/vibe/mcp.ts --target=bun --outfile=dist/vibe/mcp.js",
-    "build:vibe-hooks": "bun build ./src/adapters/vibe/hooks.ts --target=bun --outfile=dist/vibe/hooks.js"
+    "build:vibe-hooks": "bun build ./src/adapters/vibe/hooks.ts --target=bun --outfile=dist/vibe/hooks.js",
+    "build:agy-mcp": "bun build ./src/adapters/agy/mcp.ts --target=bun --outfile=dist/agy/mcp.js",
+    "build:agy-hooks": "bun build ./src/adapters/agy/hooks.ts --target=bun --outfile=dist/agy/hooks.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3"

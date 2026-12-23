@@ -13,6 +13,12 @@ repairs and `INDEX.md` — and two thin adapters map it onto their harness:
   tools, four hooks and three plugin skills (`skills/holocron`,
   `skills/holocron-lint`, `skills/obsidian-markdown`). See
   `docs/harness-integration.md`.
+- **Antigravity (`agy`)**: a native `agy` plugin under `agy-plugin/`
+  (`plugin.json`, `hooks.json`, `mcp_config.json`, symlinks to shared `rules/`
+  and `skills/`) exposing five MCP tools (`holocron_save`, `holocron_edit`,
+  `holocron_forget`, `holocron_setup`, `holocron_lint`) and three lifecycle
+  hooks (`SessionStart`, `PreInvocation`, `PreToolUse`). See
+  `docs/harness-integration.md`.
 
 A **CLI** (`src/cli.ts`) drives the same core without a harness: a standalone
 lint form and a newline-delimited JSON RPC transport. See `docs/cli.md`.

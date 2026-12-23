@@ -4,7 +4,7 @@
  *
  * Vibe launches this server from mcp.json (`bun ${PLUGIN_ROOT}/src/adapters/
  * vibe/mcp.ts`) with PLUGIN_ROOT and PLUGIN_DATA in the environment, and
- * qualifies the registered tool names as `plugin_<namespace>_<source>.<tool>`
+ * qualifies the registered tool names as `mcp_<source>.<tool>`
  * (src/adapters/vibe/constants.ts). The server itself registers the leaf names.
  *
  * Every tool carries the reserved `__holocron_context` argument. The strict

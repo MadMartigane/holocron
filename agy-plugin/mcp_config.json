@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "holocron": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec bun \"${PLUGIN_ROOT:-.}/../src/adapters/agy/mcp.ts\""
+      ]
+    }
+  }
+}
