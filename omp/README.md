@@ -13,8 +13,9 @@ OMP package.
 - **Bun** (>= 1.4.4, matching the root `package.json`) builds the package. OMP
   runs the generated `index.js`, not the TypeScript sources.
 - **No runtime dependency is needed**: the bundle and the core use only `node:`
-  builtins. The repository's own `bun install` is only needed to run its tests
-  and lint/format checks.
+  builtins. The repository's own `bun install` is still needed to build the
+  package — the build formats the generated manifest with the pinned Biome
+  devDependency — and to run its tests and lint/format checks.
 
 ## Build and link
 
@@ -41,8 +42,11 @@ Create and install a tarball from the generated package directory:
 pack_dir=$(mktemp -d)
 cd /absolute/path/to/holocron/omp
 bun pm pack --destination "$pack_dir"
-omp plugin install "holocron@file:$pack_dir/holocron-0.1.0.tgz"
+omp plugin install "holocron@file:$pack_dir/holocron-<version>.tgz"
 ```
+
+`<version>` is the root `package.json` version, which the build writes into the
+generated manifest.
 
 Restart OMP after installation. The tarball contains only the manifest, bundle,
 README, license, rule and the two canonical skills with their references.

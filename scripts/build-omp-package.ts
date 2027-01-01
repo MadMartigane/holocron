@@ -6,6 +6,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const ompDir = join(root, "omp");
 const manifestPath = join(ompDir, "package.json");
 const rootPackage = (await Bun.file(join(root, "package.json")).json()) as {
+	version: string;
 	engines: { bun: string };
 };
 
@@ -40,7 +41,7 @@ for (const skill of ["holocron", "obsidian-markdown"]) {
 
 const manifest = {
 	name: "holocron",
-	version: "0.1.0",
+	version: rootPackage.version,
 	private: true,
 	type: "module",
 	license: "MIT",
