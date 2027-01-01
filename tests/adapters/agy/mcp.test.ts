@@ -12,7 +12,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { writeConfig } from "../../../src/core/config.ts";
+import { loadConfig, writeConfig } from "../../../src/core/config.ts";
 import { enqueueWrite } from "../../../src/core/storage.ts";
 import {
 	CONTEXT_ARGUMENT,
@@ -110,6 +110,15 @@ function textOf(result: unknown): string {
 	return content?.[0]?.text ?? "";
 }
 
+function isErrorResult(result: unknown): boolean {
+	return (
+		typeof result === "object" &&
+		result !== null &&
+		"isError" in result &&
+		result.isError === true
+	);
+}
+
 /** A queue barrier: runs after every previously enqueued write and maintenance. */
 async function barrier(): Promise<void> {
 	await enqueueWrite(async () => undefined);
@@ -140,6 +149,9 @@ describe("holocron agy MCP server", () => {
 					properties?: Record<string, unknown>;
 				};
 				expect(schema.properties?.[CONTEXT_ARGUMENT]).toBeDefined();
+				if (tool.name === TOOL_NAMES.setup) {
+					expect(schema.properties?.confirm).toBeDefined();
+				}
 			}
 		});
 	});
@@ -216,6 +228,57 @@ describe("holocron agy MCP server", () => {
 					await readFile(configPathFor(pluginDataDir), "utf8"),
 				) as { dataDir?: string };
 				expect(config.dataDir).toBe(memoryDir);
+
+				const newDir = join(memoryDir, "next-memory");
+				const nextInputs = [`dossier : ${newDir}`];
+				await saveSessionState(pluginDataDir, {
+					sessionId: SESSION_ID,
+					inputs: nextInputs,
+					armed: false,
+					captureValid: true,
+				});
+				const nextContext = {
+					kind: "main",
+					sessionId: SESSION_ID,
+					inputs: nextInputs,
+				};
+				const warning = await client.callTool({
+					name: TOOL_NAMES.setup,
+					arguments: {
+						dataDir: newDir,
+						[CONTEXT_ARGUMENT]: nextContext,
+					},
+				});
+				expect(isErrorResult(warning)).toBe(false);
+				expect(textOf(warning)).toContain("confirmation requise");
+				expect(await loadConfig(configPathFor(pluginDataDir))).toEqual({
+					dataDir: memoryDir,
+				});
+				const confirmedInputs = [...nextInputs, "oui"];
+				await saveSessionState(pluginDataDir, {
+					sessionId: SESSION_ID,
+					inputs: confirmedInputs,
+					armed: false,
+					captureValid: true,
+				});
+				const confirmed = await client.callTool({
+					name: TOOL_NAMES.setup,
+					arguments: {
+						dataDir: newDir,
+						confirm: "oui",
+						[CONTEXT_ARGUMENT]: {
+							...nextContext,
+							inputs: confirmedInputs,
+						},
+					},
+				});
+				expect(isErrorResult(confirmed)).toBe(false);
+				expect(textOf(confirmed)).toBe(
+					`holocron · dossier mémoire : ${newDir}`,
+				);
+				expect(await loadConfig(configPathFor(pluginDataDir))).toEqual({
+					dataDir: newDir,
+				});
 			},
 			{ configured: false },
 		);
@@ -278,6 +341,16 @@ describe("holocron agy MCP server", () => {
 				});
 				expect((invalidLint as { isError?: boolean }).isError).toBe(true);
 				expect(textOf(invalidLint)).toContain("did not complete successfully");
+				const invalidSetup = await client.callTool({
+					name: TOOL_NAMES.setup,
+					arguments: {
+						dataDir: memoryDir,
+						confirm: "oui",
+						[CONTEXT_ARGUMENT]: context,
+					},
+				});
+				expect(isErrorResult(invalidSetup)).toBe(true);
+				expect(textOf(invalidSetup)).toContain("did not complete successfully");
 				// No refusal wrote anything.
 				const knowledge = await readFile(
 					join(memoryDir, "KNOWLEDGE.md"),
@@ -289,7 +362,7 @@ describe("holocron agy MCP server", () => {
 	});
 
 	test("tools/call: HOLOCRON_ALLOW_WRITES=0 refuses save and lint at the server layer", async () => {
-		await withAgySession(async ({ client, context }) => {
+		await withAgySession(async ({ client, memoryDir, context }) => {
 			process.env.HOLOCRON_ALLOW_WRITES = "0";
 			try {
 				const saved = await client.callTool({
@@ -304,6 +377,22 @@ describe("holocron agy MCP server", () => {
 				});
 				expect((lint as { isError?: boolean }).isError).toBe(true);
 				expect(textOf(lint)).toContain("HOLOCRON_ALLOW_WRITES=0");
+				const warning = await client.callTool({
+					name: TOOL_NAMES.setup,
+					arguments: { dataDir: memoryDir, [CONTEXT_ARGUMENT]: context },
+				});
+				expect(isErrorResult(warning)).toBe(true);
+				expect(textOf(warning)).toContain("HOLOCRON_ALLOW_WRITES=0");
+				const confirmation = await client.callTool({
+					name: TOOL_NAMES.setup,
+					arguments: {
+						dataDir: memoryDir,
+						confirm: "oui",
+						[CONTEXT_ARGUMENT]: context,
+					},
+				});
+				expect(isErrorResult(confirmation)).toBe(true);
+				expect(textOf(confirmation)).toContain("HOLOCRON_ALLOW_WRITES=0");
 			} finally {
 				delete process.env.HOLOCRON_ALLOW_WRITES;
 			}

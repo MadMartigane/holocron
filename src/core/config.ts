@@ -31,6 +31,22 @@ export interface HolocronConfig {
  */
 export type ConfigState = HolocronConfig | null | "invalid";
 
+/** Whether two configuration states have the same effective value. */
+export function sameConfigState(
+	left: ConfigState,
+	right: ConfigState,
+): boolean {
+	if (
+		left === null ||
+		left === "invalid" ||
+		right === null ||
+		right === "invalid"
+	) {
+		return left === right;
+	}
+	return left.dataDir === right.dataDir;
+}
+
 /** The problem that stops writes, beyond the configuration states. */
 export type DataDirProblem = "unset" | "invalid" | "missing";
 

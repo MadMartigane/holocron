@@ -136,14 +136,11 @@ async function handleRequest(
 			}
 			case "setup": {
 				const context = parseWriteContext(params.context, RPC_PREFIX);
-				const result = await service.setup(
-					context,
-					requiredString(params, "path", RPC_PREFIX),
-				);
-				return {
-					id,
-					result: { receipt: result.receipt, dataDir: result.dataDir },
-				};
+				const result = await service.setup(context, {
+					dataDir: requiredString(params, "path", RPC_PREFIX),
+					confirm: optionalString(params, "confirm", RPC_PREFIX),
+				});
+				return { id, result };
 			}
 			case "lint":
 				return { id, result: { report: await service.lint() } };

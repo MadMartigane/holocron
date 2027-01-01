@@ -22,6 +22,7 @@ import {
 	type ConfigState,
 	dataDirStatus,
 	loadConfig,
+	sameConfigState,
 } from "../../core/config.ts";
 import {
 	RECENT_INPUTS,
@@ -30,7 +31,12 @@ import {
 	type WriteContext,
 } from "../../core/provenance.ts";
 import { HolocronService } from "../../core/service.ts";
-import type { EditInput, ForgetInput, SaveInput } from "../../core/service.ts";
+import type {
+	EditInput,
+	ForgetInput,
+	SaveInput,
+	SetupInput,
+} from "../../core/service.ts";
 import type {
 	HolocronOperations,
 	ServiceMessage,
@@ -191,11 +197,6 @@ const MESSAGE_TYPES: Readonly<Record<ServiceMessageType, string>> = {
 	lint: LINT_MESSAGE_TYPE,
 };
 
-/** The raw fields of a setup call. */
-interface SetupInput {
-	readonly dataDir: string;
-}
-
 /** All mutable adapter state belonging to one agent and session identity. */
 interface OmpSessionBinding {
 	readonly key: string;
@@ -302,18 +303,6 @@ export default function holocron(pi: OmpExtensionAPI): void {
 			ctx.agent.id,
 			ctx.sessionManager.getSessionId(),
 		]);
-	}
-
-	function sameConfig(left: ConfigState, right: ConfigState): boolean {
-		if (
-			left === null ||
-			right === null ||
-			left === "invalid" ||
-			right === "invalid"
-		) {
-			return left === right;
-		}
-		return left.dataDir === right.dataDir;
 	}
 
 	/** Delivers queued maintenance in FIFO order, retaining a failed head message. */
@@ -435,7 +424,7 @@ export default function holocron(pi: OmpExtensionAPI): void {
 		}
 		const binding = bindingFor(ctx);
 		const config = await loadConfig(configPath);
-		if (!sameConfig(config, binding.config)) {
+		if (!sameConfigState(config, binding.config)) {
 			await binding.service.start(sessionContextOf(ctx), false);
 			binding.config = binding.service.config;
 		}
@@ -562,9 +551,15 @@ export default function holocron(pi: OmpExtensionAPI): void {
 		name: SETUP_TOOL,
 		label: "holocron",
 		description:
-			"Store the holocron memory directory the user just typed. Only when holocron asked for it and the user answered with a path.",
+			"Store the holocron memory directory the user typed. Only when holocron asked for it and the user answered with a path. After a before/after warning, show it verbatim and call again with confirm set to the user's latest explicit affirmation; the user does not need to retype the path.",
 		parameters: zod.object({
 			dataDir: zod.string().describe("The path exactly as the user typed it."),
+			confirm: zod
+				.string()
+				.optional()
+				.describe(
+					"The user's latest explicit affirmation, exactly as typed, after a before/after warning.",
+				),
 		}),
 		loadMode: "essential",
 		approval: { tier: "write", policy: "prompt" },
@@ -572,12 +567,14 @@ export default function holocron(pi: OmpExtensionAPI): void {
 			const binding = bindingFor(ctx);
 			const result = await binding.service.setup(
 				writeContextOf(ctx, binding.rawInputs),
-				params.dataDir,
+				params,
 			);
-			binding.config = { dataDir: result.dataDir };
+			if (result.status === "configured") {
+				binding.config = { dataDir: result.dataDir };
+			}
 			return {
 				content: [{ type: "text", text: result.receipt }],
-				details: { dataDir: result.dataDir },
+				details: { status: result.status, dataDir: result.dataDir },
 			};
 		},
 	});

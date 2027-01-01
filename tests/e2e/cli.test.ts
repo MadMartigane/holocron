@@ -8,6 +8,7 @@ import { loadConfig, writeConfig } from "../../src/core/config.ts";
 import {
 	REFUSAL_NOT_MAIN,
 	REFUSAL_PROVENANCE,
+	setupConfirmationRefusal,
 } from "../../src/core/provenance.ts";
 import { withTempMemory } from "../helpers/temp-memory.ts";
 
@@ -268,6 +269,7 @@ describe("holocron cli rpc", () => {
 				});
 				expect(setup.id).toBe("2");
 				expect(setup.result).toEqual({
+					status: "configured",
 					receipt: `holocron · dossier mémoire : ${memoryDir}`,
 					dataDir: memoryDir,
 				});
@@ -458,6 +460,58 @@ describe("holocron cli rpc", () => {
 				expectProtocolPure(client.stdoutLines);
 				expect(code).toBe(0);
 				expect(stderr).toBe("");
+			}
+		});
+	});
+
+	test("setup returns a warning, refuses replay, then accepts a new affirmation", async () => {
+		await withCliDirs(async ({ memoryDir, configPath }) => {
+			await writeConfig(configPath, memoryDir);
+			const client = await RpcClient.start(configPath);
+			try {
+				const newDir = join(memoryDir, "new-memory");
+				const inputs = [`change to ${newDir}`];
+				const warning = await client.request({
+					id: "warning",
+					method: "setup",
+					params: { context: mainContext(inputs), path: newDir },
+				});
+				expect(warning.error).toBeUndefined();
+				expect(warning.result).toMatchObject({
+					status: "confirmationRequired",
+					dataDir: newDir,
+					currentDataDir: memoryDir,
+				});
+				expect(await loadConfig(configPath)).toEqual({ dataDir: memoryDir });
+				const replay = await client.request({
+					id: "replay",
+					method: "setup",
+					params: {
+						context: mainContext(inputs),
+						path: newDir,
+						confirm: "oui",
+					},
+				});
+				expect(replay.error).toBe(setupConfirmationRefusal());
+				expect(await loadConfig(configPath)).toEqual({ dataDir: memoryDir });
+				const confirmed = await client.request({
+					id: "confirmed",
+					method: "setup",
+					params: {
+						context: mainContext([...inputs, "oui"]),
+						path: newDir,
+						confirm: "oui",
+					},
+				});
+				expect(confirmed.result).toEqual({
+					status: "configured",
+					receipt: `holocron · dossier mémoire : ${newDir}`,
+					dataDir: newDir,
+				});
+				expect(await loadConfig(configPath)).toEqual({ dataDir: newDir });
+			} finally {
+				const { code } = await client.close();
+				expect(code).toBe(0);
 			}
 		});
 	});

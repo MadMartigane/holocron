@@ -5,6 +5,7 @@ import { loadConfig, writeConfig } from "../../src/core/config.ts";
 import {
 	REFUSAL_NOT_MAIN,
 	REFUSAL_PROVENANCE,
+	setupConfirmationRefusal,
 	setupPathRefusal,
 	type WriteContext,
 } from "../../src/core/provenance.ts";
@@ -497,15 +498,18 @@ describe("holocron setup", () => {
 			const newDir = join(fixture.memoryDir, "new-memory");
 			const inputs = [`crée le dossier ${newDir}`];
 			await fixture.service.start(mainContext(inputs), false);
-			const result = await fixture.service.setup(mainContext(inputs), newDir);
-			expect(result.dataDir).toBe(newDir);
-			expect(result.receipt).toBe(`holocron · dossier mémoire : ${newDir}`);
+			const result = await fixture.service.setup(mainContext(inputs), {
+				dataDir: newDir,
+			});
+			expect(result).toEqual({
+				status: "configured",
+				dataDir: newDir,
+				receipt: `holocron · dossier mémoire : ${newDir}`,
+			});
 			expect(await loadConfig(fixture.configPath)).toEqual({
 				dataDir: newDir,
 			});
 			expect(await isDirectory(newDir)).toBe(true);
-			// The session adopted the configuration: the index is re-armed and
-			// a save now writes into the new directory.
 			expect((await fixture.service.startupMessage("bonjour"))?.type).toBe(
 				"index",
 			);
@@ -525,13 +529,12 @@ describe("holocron setup", () => {
 		await withService(async (fixture) => {
 			const inputs = ["utilise ~/memory"];
 			await fixture.service.start(mainContext(inputs), false);
-			const result = await fixture.service.setup(
-				mainContext(inputs),
-				"~/memory",
-			);
+			const result = await fixture.service.setup(mainContext(inputs), {
+				dataDir: "~/memory",
+			});
+			expect(result.status).toBe("configured");
 			expect(result.dataDir).toBe(join(fixture.configDir, "memory"));
 			expect(await isDirectory(result.dataDir)).toBe(true);
-			await barrier();
 		});
 	});
 
@@ -541,7 +544,7 @@ describe("holocron setup", () => {
 			const inputs = [`utilise ${newDir}/sub`];
 			await fixture.service.start(mainContext(inputs), false);
 			await expect(
-				fixture.service.setup(mainContext(inputs), newDir),
+				fixture.service.setup(mainContext(inputs), { dataDir: newDir }),
 			).rejects.toThrow(setupPathRefusal());
 			expect(await loadConfig(fixture.configPath)).toBeNull();
 			expect(await statOrUndefined(newDir)).toBeUndefined();
@@ -553,7 +556,9 @@ describe("holocron setup", () => {
 			const inputs = ["utilise relative/path"];
 			await fixture.service.start(mainContext(inputs), false);
 			await expect(
-				fixture.service.setup(mainContext(inputs), "relative/path"),
+				fixture.service.setup(mainContext(inputs), {
+					dataDir: "relative/path",
+				}),
 			).rejects.toThrow(
 				"holocron: give an absolute path or a path starting with ~.",
 			);
@@ -561,58 +566,346 @@ describe("holocron setup", () => {
 		});
 	});
 
-	test("an already configured service refuses setup", async () => {
+	test("a different target warns with before/after paths and writes nothing", async () => {
 		await withService(async (fixture) => {
-			await startConfigured(fixture, ["utilise /autre/chemin"]);
-			await expect(
-				fixture.service.setup(
-					mainContext(["utilise /autre/chemin"]),
-					"/autre/chemin",
-				),
-			).rejects.toThrow(
-				`holocron: already configured; edit ${fixture.configPath} to change the memory directory.`,
-			);
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const inputs = [`change to ${newDir}`];
+			await startConfigured(fixture, inputs);
+			const before = await readFile(fixture.configPath, "utf8");
+			const result = await fixture.service.setup(mainContext(inputs), {
+				dataDir: newDir,
+			});
+			expect(result).toMatchObject({
+				status: "confirmationRequired",
+				dataDir: newDir,
+				currentDataDir: fixture.memoryDir,
+			});
+			expect(result.receipt).toContain(fixture.memoryDir);
+			expect(result.receipt).toContain(newDir);
+			expect(result.receipt).toContain("Rien n’a été écrit");
+			expect(result.receipt).toContain("Répondez explicitement");
+			expect(await readFile(fixture.configPath, "utf8")).toBe(before);
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+			expect(fixture.service.config).toEqual({ dataDir: fixture.memoryDir });
 		});
 	});
 
-	test("unstarted and concurrent setup calls refuse overwriting an existing config", async () => {
+	test("a newer explicit affirmation overwrites and adopts the new config", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const request = `change to ${newDir}`;
+			const initialInputs = ["before", request, "during"];
+			await startConfigured(fixture, initialInputs);
+			await fixture.service.setup(mainContext(initialInputs), {
+				dataDir: newDir,
+			});
+			// The retained three-input window dropped its oldest entry after exactly
+			// one new answer. The path remains in the window.
+			const confirmedInputs = [request, "during", "Oui !"];
+			const result = await fixture.service.setup(mainContext(confirmedInputs), {
+				dataDir: newDir,
+				confirm: "Oui !",
+			});
+			expect(result).toEqual({
+				status: "configured",
+				dataDir: newDir,
+				receipt: `holocron · dossier mémoire : ${newDir}`,
+			});
+			expect(await loadConfig(fixture.configPath)).toEqual({ dataDir: newDir });
+			expect(await isDirectory(newDir)).toBe(true);
+			expect((await fixture.service.startupMessage("bonjour"))?.type).toBe(
+				"index",
+			);
+			// Success cleared the pending warning, so replay cannot write again.
+			await expect(
+				fixture.service.setup(mainContext(confirmedInputs), {
+					dataDir: newDir,
+					confirm: "Oui !",
+				}),
+			).rejects.toThrow("no memory directory change");
+		});
+	});
+
+	test("confirmation succeeds when the warning path leaves the input window", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const request = `change to ${newDir}`;
+			const warningInputs = [request, "during", "after"];
+			await startConfigured(fixture, warningInputs);
+			const warning = await fixture.service.setup(mainContext(warningInputs), {
+				dataDir: newDir,
+			});
+			expect(warning.status).toBe("confirmationRequired");
+			const confirmedInputs = ["during", "after", "oui"];
+			const result = await fixture.service.setup(mainContext(confirmedInputs), {
+				dataDir: newDir,
+				confirm: "oui",
+			});
+			expect(result.status).toBe("configured");
+			expect(await loadConfig(fixture.configPath)).toEqual({ dataDir: newDir });
+		});
+	});
+
+	test("original-request replay, refusal text and mismatched confirmation fail", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const request = `change to ${newDir}`;
+			const initialInputs = [request];
+			await startConfigured(fixture, initialInputs);
+			await fixture.service.setup(mainContext(initialInputs), {
+				dataDir: newDir,
+			});
+			const before = await readFile(fixture.configPath, "utf8");
+			await expect(
+				fixture.service.setup(mainContext(initialInputs), {
+					dataDir: newDir,
+					confirm: request,
+				}),
+			).rejects.toThrow(setupConfirmationRefusal());
+			const refusal = "non, ne touche pas";
+			await expect(
+				fixture.service.setup(mainContext([...initialInputs, refusal]), {
+					dataDir: newDir,
+					confirm: refusal,
+				}),
+			).rejects.toThrow(setupConfirmationRefusal());
+			await expect(
+				fixture.service.setup(mainContext([...initialInputs, "yes"]), {
+					dataDir: newDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow(setupConfirmationRefusal());
+			expect(await readFile(fixture.configPath, "utf8")).toBe(before);
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+		});
+	});
+
+	test("confirmation without a pending warning reports the no-pending instruction first", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const inputs = ["no path here", "oui"];
+			await startConfigured(fixture, inputs);
+			const before = await readFile(fixture.configPath, "utf8");
+			await expect(
+				fixture.service.setup(mainContext(inputs), {
+					dataDir: newDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow("no memory directory change");
+			expect(await readFile(fixture.configPath, "utf8")).toBe(before);
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+		});
+	});
+
+	test("a config changed after the warning makes confirmation stale", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const otherDir = join(fixture.memoryDir, "other-memory");
+			const inputs = [`change to ${newDir}`];
+			await startConfigured(fixture, inputs);
+			await fixture.service.setup(mainContext(inputs), { dataDir: newDir });
+			await writeConfig(fixture.configPath, otherDir);
+			await expect(
+				fixture.service.setup(mainContext([...inputs, "oui"]), {
+					dataDir: newDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow("the configuration changed since the warning");
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: otherDir,
+			});
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+		});
+	});
+
+	test("an invalid config requires confirmation and preserves its bytes until then", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const inputs = [`change to ${newDir}`];
+			await writeFile(fixture.configPath, "not json\n", "utf8");
+			await fixture.service.start(mainContext(inputs), false);
+			const warning = await fixture.service.setup(mainContext(inputs), {
+				dataDir: newDir,
+			});
+			expect(warning).toMatchObject({
+				status: "confirmationRequired",
+				dataDir: newDir,
+				currentDataDir: null,
+			});
+			expect(warning.receipt).toContain(fixture.configPath);
+			expect(warning.receipt).toContain(newDir);
+			expect(await readFile(fixture.configPath, "utf8")).toBe("not json\n");
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+			const result = await fixture.service.setup(
+				mainContext([...inputs, "validé"]),
+				{ dataDir: newDir, confirm: "validé" },
+			);
+			expect(result.status).toBe("configured");
+			expect(await loadConfig(fixture.configPath)).toEqual({ dataDir: newDir });
+		});
+	});
+
+	test("same-target setup is idempotent and returns no warning", async () => {
+		await withService(async (fixture) => {
+			const inputs = [`utilise ${fixture.memoryDir}`];
+			await startConfigured(fixture, inputs);
+			const before = await readFile(fixture.configPath, "utf8");
+			const result = await fixture.service.setup(mainContext(inputs), {
+				dataDir: fixture.memoryDir,
+			});
+			expect(result).toEqual({
+				status: "configured",
+				dataDir: fixture.memoryDir,
+				receipt: `holocron · dossier mémoire : ${fixture.memoryDir}`,
+			});
+			expect(await readFile(fixture.configPath, "utf8")).toBe(before);
+		});
+	});
+
+	test("pending warnings are scoped by session and replaced by a newer target", async () => {
 		await withService(async (fixture) => {
 			const firstDir = join(fixture.memoryDir, "first-memory");
 			const secondDir = join(fixture.memoryDir, "second-memory");
-			const inputs = [`utilise ${firstDir} ou ${secondDir}`];
-			// Neither call called start() beforehand.
-			const results = await Promise.allSettled([
-				fixture.service.setup(mainContext(inputs), firstDir),
-				fixture.service.setup(mainContext(inputs), secondDir),
-			]);
-			const fulfilled = results.filter((r) => r.status === "fulfilled");
-			const rejected = results.filter((r) => r.status === "rejected");
-			expect(fulfilled).toHaveLength(1);
-			expect(rejected).toHaveLength(1);
-			expect(String((rejected[0] as PromiseRejectedResult).reason)).toContain(
-				`holocron: already configured; edit ${fixture.configPath} to change the memory directory.`,
+			const inputs = [`change ${firstDir} ou ${secondDir}`];
+			await startConfigured(fixture, inputs);
+			await fixture.service.setup(mainContext(inputs, "session-1"), {
+				dataDir: firstDir,
+			});
+			await expect(
+				fixture.service.setup(mainContext([...inputs, "oui"], "session-2"), {
+					dataDir: firstDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow("no memory directory change");
+			await fixture.service.setup(mainContext(inputs, "session-1"), {
+				dataDir: secondDir,
+			});
+			await expect(
+				fixture.service.setup(mainContext([...inputs, "oui"], "session-1"), {
+					dataDir: firstDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow("no memory directory change");
+			const confirmed = await fixture.service.setup(
+				mainContext([...inputs, "oui"], "session-1"),
+				{ dataDir: secondDir, confirm: "oui" },
 			);
-			const config = await loadConfig(fixture.configPath);
-			expect(config).toEqual({
-				dataDir: (fulfilled[0] as PromiseFulfilledResult<{ dataDir: string }>)
-					.value.dataDir,
+			expect(confirmed.status).toBe("configured");
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: secondDir,
 			});
 		});
 	});
 
-	test("a subagent setup is refused without writing", async () => {
+	test("starting the same session clears its pending warning", async () => {
 		await withService(async (fixture) => {
 			const newDir = join(fixture.memoryDir, "new-memory");
+			const inputs = [`change to ${newDir}`];
+			await startConfigured(fixture, inputs);
+			await fixture.service.setup(mainContext(inputs), { dataDir: newDir });
+			await fixture.service.start(mainContext(inputs), false);
+			await expect(
+				fixture.service.setup(mainContext([...inputs, "oui"]), {
+					dataDir: newDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow("no memory directory change");
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: fixture.memoryDir,
+			});
+		});
+	});
+
+	test("confirmation after rearm reports no pending warning when the path aged out", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const request = `change to ${newDir}`;
+			const warningInputs = [request, "during", "after"];
+			await startConfigured(fixture, warningInputs);
+			await fixture.service.setup(mainContext(warningInputs), {
+				dataDir: newDir,
+			});
+			const before = await readFile(fixture.configPath, "utf8");
+			fixture.service.rearm();
+			// The path left the three-input window; no-pending still comes first.
+			const confirmedInputs = ["during", "after", "oui"];
+			await expect(
+				fixture.service.setup(mainContext(confirmedInputs), {
+					dataDir: newDir,
+					confirm: "oui",
+				}),
+			).rejects.toThrow("no memory directory change");
+			expect(await readFile(fixture.configPath, "utf8")).toBe(before);
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: fixture.memoryDir,
+			});
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+		});
+	});
+
+	test("subagents can neither warn nor confirm and write nothing", async () => {
+		await withService(async (fixture) => {
+			const newDir = join(fixture.memoryDir, "new-memory");
+			const inputs = [`change to ${newDir}`];
+			await startConfigured(fixture, inputs);
 			const subagent: WriteContext = {
 				kind: "subagent",
-				sessionId: "sub-1",
-				inputs: [`crée ${newDir}`],
+				sessionId: "session-1",
+				inputs,
 			};
-			await fixture.service.start(mainContext([]), false);
-			await expect(fixture.service.setup(subagent, newDir)).rejects.toThrow(
-				REFUSAL_NOT_MAIN,
-			);
-			expect(await loadConfig(fixture.configPath)).toBeNull();
+			await expect(
+				fixture.service.setup(subagent, { dataDir: newDir }),
+			).rejects.toThrow(REFUSAL_NOT_MAIN);
+			await fixture.service.setup(mainContext(inputs), { dataDir: newDir });
+			await expect(
+				fixture.service.setup(
+					{ ...subagent, inputs: [...inputs, "oui"] },
+					{ dataDir: newDir, confirm: "oui" },
+				),
+			).rejects.toThrow(REFUSAL_NOT_MAIN);
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: fixture.memoryDir,
+			});
+			expect(await statOrUndefined(newDir)).toBeUndefined();
+		});
+	});
+
+	test("concurrent setup cannot overwrite without a fresh confirmation", async () => {
+		await withService(async (fixture) => {
+			const firstDir = join(fixture.memoryDir, "first-memory");
+			const secondDir = join(fixture.memoryDir, "second-memory");
+			const inputs = [`utilise ${firstDir} ou ${secondDir}`];
+			const initial = await Promise.all([
+				fixture.service.setup(mainContext(inputs), { dataDir: firstDir }),
+				fixture.service.setup(mainContext(inputs), { dataDir: secondDir }),
+			]);
+			expect(initial.map((result) => result.status)).toEqual([
+				"configured",
+				"confirmationRequired",
+			]);
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: firstDir,
+			});
+			const confirmedInputs = [...inputs, "oui"];
+			const confirmations = await Promise.allSettled([
+				fixture.service.setup(mainContext(confirmedInputs), {
+					dataDir: secondDir,
+					confirm: "oui",
+				}),
+				fixture.service.setup(mainContext(confirmedInputs), {
+					dataDir: secondDir,
+					confirm: "oui",
+				}),
+			]);
+			expect(
+				confirmations.filter((result) => result.status === "fulfilled"),
+			).toHaveLength(1);
+			expect(
+				confirmations.filter((result) => result.status === "rejected"),
+			).toHaveLength(1);
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: secondDir,
+			});
 		});
 	});
 });

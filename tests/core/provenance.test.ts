@@ -4,7 +4,9 @@ import {
 	REFUSAL_PROVENANCE,
 	assertMainSession,
 	assertProvenance,
+	assertSetupConfirmation,
 	assertSetupPath,
+	setupConfirmationRefusal,
 	setupPathRefusal,
 	type WriteContext,
 } from "../../src/core/provenance.ts";
@@ -158,5 +160,110 @@ describe("holocron setup path provenance", () => {
 		expect(setupPathRefusal()).toBe(
 			"holocron: refused, the path must be typed as a whole word in one of the user's last 3 messages.",
 		);
+	});
+});
+
+describe("holocron setup confirmation provenance", () => {
+	test("explicit affirmations ignore case, accents and punctuation", () => {
+		for (const answer of [
+			"oui",
+			"YES!",
+			"ok",
+			"Je confirme.",
+			"I confirm",
+			"confirme",
+			"confirm",
+			"validé",
+			"validate",
+		]) {
+			const warningInputs = ["original request"];
+			expect(() =>
+				assertSetupConfirmation(
+					context([...warningInputs, answer]),
+					answer,
+					warningInputs,
+				),
+			).not.toThrow();
+		}
+	});
+
+	test("confirm must exactly match the latest raw answer", () => {
+		const warningInputs = ["original request"];
+		expect(() =>
+			assertSetupConfirmation(
+				context([...warningInputs, "Oui !"]),
+				"oui",
+				warningInputs,
+			),
+		).toThrow(setupConfirmationRefusal());
+	});
+
+	test("original-request replay and refusal text are refused", () => {
+		const warningInputs = ["change to /tmp/memory"];
+		expect(() =>
+			assertSetupConfirmation(
+				context(warningInputs),
+				"change to /tmp/memory",
+				warningInputs,
+			),
+		).toThrow(setupConfirmationRefusal());
+		expect(() =>
+			assertSetupConfirmation(
+				context([...warningInputs, "non"]),
+				"non",
+				warningInputs,
+			),
+		).toThrow(setupConfirmationRefusal());
+	});
+
+	test("unchanged windows of lengths 1, 2 and 3 are replay even with affirmations", () => {
+		for (const latest of ["oui", "yes", "ok"]) {
+			for (const warningInputs of [
+				[latest],
+				["original request", latest],
+				["first", "second", latest],
+			]) {
+				expect(() =>
+					assertSetupConfirmation(
+						context(warningInputs),
+						latest,
+						warningInputs,
+					),
+				).toThrow(setupConfirmationRefusal());
+			}
+		}
+	});
+
+	test("exactly one new input is accepted when the window is capped", () => {
+		const warningInputs = ["one", "two", "three"];
+		expect(() =>
+			assertSetupConfirmation(
+				context(["two", "three", "oui"]),
+				"oui",
+				warningInputs,
+			),
+		).not.toThrow();
+	});
+
+	test("multiple intervening inputs are refused", () => {
+		const warningInputs = ["one", "two", "three"];
+		expect(() =>
+			assertSetupConfirmation(
+				context(["three", "intervening", "oui"]),
+				"oui",
+				warningInputs,
+			),
+		).toThrow(setupConfirmationRefusal());
+	});
+
+	test("a subagent confirmation is refused", () => {
+		const warningInputs = ["original request"];
+		expect(() =>
+			assertSetupConfirmation(
+				context([...warningInputs, "oui"], { kind: "subagent" }),
+				"oui",
+				warningInputs,
+			),
+		).toThrow(REFUSAL_NOT_MAIN);
 	});
 });

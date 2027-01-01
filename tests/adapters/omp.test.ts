@@ -18,6 +18,7 @@ import { loadConfig, writeConfig } from "../../src/core/config.ts";
 import {
 	REFUSAL_NOT_MAIN,
 	REFUSAL_PROVENANCE,
+	setupConfirmationRefusal,
 	setupPathRefusal,
 } from "../../src/core/provenance.ts";
 import {
@@ -279,16 +280,22 @@ describe("OMP adapter tool registration", () => {
 			expect(setup.loadMode).toBe("essential");
 			expect(setup.approval).toEqual({ tier: "write", policy: "prompt" });
 			expect(setup.description).toBe(
-				"Store the holocron memory directory the user just typed. Only when holocron asked for it and the user answered with a path.",
+				"Store the holocron memory directory the user typed. Only when holocron asked for it and the user answered with a path. After a before/after warning, show it verbatim and call again with confirm set to the user's latest explicit affirmation; the user does not need to retype the path.",
 			);
 			const setupSchema = schemaOf(setup);
-			expect(Object.keys(setupSchema.shape ?? {})).toEqual(["dataDir"]);
+			expect(Object.keys(setupSchema.shape ?? {})).toEqual([
+				"dataDir",
+				"confirm",
+			]);
 			const dataDir = fieldOf(setupSchema, "dataDir");
 			expect(dataDir.kind).toBe("string");
 			expect(dataDir.isOptional).toBe(false);
 			expect(dataDir.description).toBe(
 				"The path exactly as the user typed it.",
 			);
+			const confirm = fieldOf(setupSchema, "confirm");
+			expect(confirm.kind).toBe("string");
+			expect(confirm.isOptional).toBe(true);
 		});
 	});
 
@@ -659,17 +666,75 @@ describe("OMP adapter setup", () => {
 			expect(result.content).toEqual([
 				{ type: "text", text: `holocron · dossier mémoire : ${newDir}` },
 			]);
-			expect(result.details).toEqual({ dataDir: newDir });
+			expect(result.details).toEqual({
+				status: "configured",
+				dataDir: newDir,
+			});
 			expect(await loadConfig(fixture.configPath)).toEqual({
 				dataDir: newDir,
 			});
 			expect(await readdir(fixture.memoryDir)).toContain("new-memory");
-			// A second setup is refused while configured.
-			await expect(
-				fixture.omp.callTool("holocron_setup", { dataDir: newDir }, ctx),
-			).rejects.toThrow(
-				`holocron: already configured; edit ${fixture.configPath} to change the memory directory.`,
+			const sameTarget = await fixture.omp.callTool(
+				"holocron_setup",
+				{ dataDir: newDir },
+				ctx,
 			);
+			expect(sameTarget.details).toEqual({
+				status: "configured",
+				dataDir: newDir,
+			});
+		});
+	});
+
+	test("setup warns before overwriting and adopts config only when confirmed", async () => {
+		await withAdapter(async (fixture) => {
+			const ctx = new FakeContext();
+			await configure(fixture, ctx);
+			const newDir = join(fixture.memoryDir, "new-memory");
+			await typeInput(fixture.omp, ctx, `change to ${newDir}`);
+			const warning = await fixture.omp.callTool(
+				"holocron_setup",
+				{ dataDir: newDir },
+				ctx,
+			);
+			expect(warning.details).toEqual({
+				status: "confirmationRequired",
+				dataDir: newDir,
+			});
+			expect(warning.content[0]?.text).toContain(fixture.memoryDir);
+			expect(warning.content[0]?.text).toContain(newDir);
+			expect(warning.content[0]?.text).toContain("Rien n’a été écrit");
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: fixture.memoryDir,
+			});
+			await expect(
+				fixture.omp.callTool(
+					"holocron_setup",
+					{ dataDir: newDir, confirm: "oui" },
+					ctx,
+				),
+			).rejects.toThrow(setupConfirmationRefusal());
+			expect(await loadConfig(fixture.configPath)).toEqual({
+				dataDir: fixture.memoryDir,
+			});
+			await typeInput(fixture.omp, ctx, "oui");
+			const confirmed = await fixture.omp.callTool(
+				"holocron_setup",
+				{ dataDir: newDir, confirm: "oui" },
+				ctx,
+			);
+			expect(confirmed.content).toEqual([
+				{ type: "text", text: `holocron · dossier mémoire : ${newDir}` },
+			]);
+			expect(confirmed.details).toEqual({
+				status: "configured",
+				dataDir: newDir,
+			});
+			expect(await loadConfig(fixture.configPath)).toEqual({ dataDir: newDir });
+			await saveEntry(fixture.omp, ctx, "sauvegarde ce fait");
+			expect(await readdir(newDir)).toContain("KNOWLEDGE.md");
+			expect(await readdir(fixture.memoryDir)).not.toContain("KNOWLEDGE.md");
+			await barrier();
 		});
 	});
 

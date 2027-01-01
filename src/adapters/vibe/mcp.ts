@@ -49,6 +49,7 @@ import {
 	type EditInput,
 	type ForgetInput,
 	type SaveInput,
+	type SetupInput,
 } from "../../core/service.ts";
 import { errorMessage } from "../../core/text.ts";
 import {
@@ -193,13 +194,18 @@ const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 	{
 		name: TOOL_NAMES.setup,
 		description:
-			"Store the holocron memory directory the user just typed. Only when holocron asked for it and the user answered with a path.",
+			"Store the holocron memory directory the user typed. Only when holocron asked for it and the user answered with a path. After a before/after warning, show it verbatim and call again with confirm set to the user's latest explicit affirmation; the user does not need to retype the path.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				dataDir: {
 					type: "string",
 					description: "The path exactly as the user typed it.",
+				},
+				confirm: {
+					type: "string",
+					description:
+						"The user's latest explicit affirmation, exactly as typed, after a before/after warning.",
 				},
 				[CONTEXT_ARGUMENT]: CONTEXT_SCHEMA,
 			},
@@ -343,14 +349,21 @@ function makeHandlers(service: HolocronService, pluginDataDir: string) {
 				pluginDataDir,
 				params[CONTEXT_ARGUMENT],
 			);
-			const result = await service.setup(
-				context,
-				requiredString(params, "dataDir", ERROR_PREFIX),
-			);
-			await updateSessionState(pluginDataDir, context.sessionId, (latest) => ({
-				state: { ...latest, armed: true },
-				result: undefined,
-			}));
+			const input: SetupInput = {
+				dataDir: requiredString(params, "dataDir", ERROR_PREFIX),
+				confirm: optionalString(params, "confirm", ERROR_PREFIX),
+			};
+			const result = await service.setup(context, input);
+			if (result.status === "configured") {
+				await updateSessionState(
+					pluginDataDir,
+					context.sessionId,
+					(latest) => ({
+						state: { ...latest, armed: true },
+						result: undefined,
+					}),
+				);
+			}
 			return textResult(result.receipt);
 		},
 		async lint(args: unknown): Promise<Record<string, unknown>> {

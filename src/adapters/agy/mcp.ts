@@ -37,6 +37,7 @@ import {
 	type ForgetInput,
 	HolocronService,
 	type SaveInput,
+	type SetupInput,
 } from "../../core/service.ts";
 import { errorMessage } from "../../core/text.ts";
 import {
@@ -159,13 +160,18 @@ const TOOL_DEFINITIONS = [
 	{
 		name: TOOL_NAMES.setup,
 		description:
-			"Store the holocron memory directory the user just typed. Only when holocron asked for it and the user answered with a path.",
+			"Store the holocron memory directory the user typed. Only when holocron asked for it and the user answered with a path. After a before/after warning, show it verbatim and call again with confirm set to the user's latest explicit affirmation; the user does not need to retype the path.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				dataDir: {
 					type: "string",
 					description: "The path exactly as the user typed it.",
+				},
+				confirm: {
+					type: "string",
+					description:
+						"The user's latest explicit affirmation, exactly as typed, after a before/after warning.",
 				},
 				[CONTEXT_ARGUMENT]: CONTEXT_SCHEMA,
 			},
@@ -318,10 +324,11 @@ export function createHolocronServer(options: {
 						pluginDataDir,
 						args[CONTEXT_ARGUMENT],
 					);
-					const result = await service.setup(
-						context,
-						requiredString(args, "dataDir", ERROR_PREFIX),
-					);
+					const input: SetupInput = {
+						dataDir: requiredString(args, "dataDir", ERROR_PREFIX),
+						confirm: optionalString(args, "confirm", ERROR_PREFIX),
+					};
+					const result = await service.setup(context, input);
 					return textResult(result.receipt);
 				}
 				case TOOL_NAMES.lint: {

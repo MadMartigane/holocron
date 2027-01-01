@@ -7,9 +7,8 @@ suites), `agent/skills/holocron/SKILL.md`, `agent/rules/holocron.md` and
 `agent/skills/obsidian-markdown/`. No reference file was modified.
 
 **Rule of this document:** only unavoidable transport wording/timing differences
-and the brief-approved native OMP differences in section 3 are recorded below.
-**Any other semantic difference is drift to fix, not something to document as
-acceptable.**
+and the brief-approved differences in section 3 are recorded below. **Any other
+semantic difference is drift to fix, not something to document as acceptable.**
 
 ## 1. Reference tests: 40/40 traceability
 
@@ -69,7 +68,9 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
 | 39 | holocron lint | a legacy INDEX.md without holocron-format is left byte-identical | same name |
 | 40 | holocron lint | the report lists the repaired, then the decisions, then the summary | same name |
 
-**Result: 40/40 reference tests traced, 0 skipped.**
+**Result: 40/40 reference tests traced, 0 skipped.** The pinned reference suite
+remains at 40 tests; the new shared two-phase setup contract has separate
+validation steps in `docs/validation.md`.
 
 ## 2. OMP tools, command, events, messages and rules → core/Vibe equivalents
 
@@ -93,15 +94,17 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
 
 Native OMP retains the reference's unqualified `holocron_save`, `holocron_edit`,
 `holocron_forget` and `holocron_setup` tools, native `/holocron-lint`, shared
-formats and exact receipts. The brief-approved OMP changes below make **no
-functional Vibe or AGY change**: Vibe retains its qualified MCP tools,
-`/holocron:holocron-lint`, strict hooks, journal-observed compaction and single
-persisted maintenance owner; AGY retains its five MCP tools (`holocron_save`,
-`holocron_edit`, `holocron_forget`, `holocron_setup`, `holocron_lint`), its
+formats and existing success receipts. The brief-approved changes below include
+the shared two-phase setup contract in the core and every adapter. Apart from
+that contract, they make **no functional Vibe or AGY transport change**: Vibe
+retains its qualified MCP tools, `/holocron:holocron-lint`, strict hooks,
+journal-observed compaction and single persisted maintenance owner; AGY retains
+its five MCP tools (`holocron_save`, `holocron_edit`, `holocron_forget`,
+`holocron_setup`, `holocron_lint`), its
 `SessionStart`/`PreInvocation`/`PreToolUse` hooks and in-process post-write
 maintenance.
 
-## 3. Recorded transport differences and brief-approved native OMP differences (only these)
+## 3. Recorded transport differences and brief-approved differences (only these)
 
 1. **Lint command name (specification deviation, required by the Vibe 3.2.7
    naming contract).** OMP retains `/holocron-lint`. Vibe resolves plugin skills
@@ -124,13 +127,17 @@ maintenance.
    `isError` tool result (MCP transport convention); in OMP, a refused tool call
    rejects the tool handler. The refusal messages come from the same core.
 5. **Compaction rearm (not event-driven — do not claim event-driven parity).**
-   OMP rearms on the `session_compact` event. Vibe 3.2.7 exposes no compaction
-   hook, payload field or session-id change, so the `pre_agent` hook observes the
-   durable session journal under `transcript_path` for the newest completed
+   OMP calls `service.rearm` on the `session_compact` event, clearing its
+   process-local pending warning. Vibe 3.2.7 exposes no compaction hook, payload
+   field or session-id change, so the `pre_agent` hook observes the durable
+   session journal under `transcript_path` for the newest completed
    `checkpoint-compaction-*` entry (`generationStatus: "completed"`) and re-arms
-   when it is newer than the persisted marker. This journal contract is
-   **version-sensitive** and its flush timing is gated by a manual validation
-   (see `docs/validation.md`).
+   when it is newer than the persisted marker. That hook constructs a separate
+   `HolocronSession` and does not clear the long-lived MCP service's pending map.
+   After clear/compaction, the agent must obtain a fresh before/after warning
+   rather than reuse an earlier one; a server restart loses pending state and
+   confirmation fails closed. This journal contract is **version-sensitive** and
+   its flush timing is gated by a manual validation (see `docs/validation.md`).
 6. **Post-write maintenance has a single Vibe owner (D2).** The Vibe MCP server
    is constructed with `autoMaintenance: false`, so after a successful
    save/edit/forget only the `post_tool` hook process runs maintenance — the
@@ -153,19 +160,25 @@ maintenance.
 8. **Explicit OMP mutation approval (brief-approved).** All four mutation tools
    now declare exactly `approval: { tier: "write", policy: "prompt" }` instead of
    relying on a bare write tier. OMP must prompt for each mutation; denial changes
-   no bytes. Tool names, schemas, load mode and receipts are unchanged. Voluntary
-   `/holocron-lint` invocation confirms its certain repairs without a second
-   dialog, and mutation approval covers that write's certain post-write repairs.
+   no bytes, and native approval never replaces the post-warning setup
+   affirmation. Save/edit/forget names, schemas, load mode and receipts are
+   unchanged. Setup retains its name, load mode, native approval and existing
+   `configured` success receipt, but adds optional string `confirm` and the
+   two-phase result union in item 11. Voluntary `/holocron-lint` invocation
+   confirms its certain repairs without a second dialog, and mutation approval
+   covers that write's certain post-write repairs.
 9. **Session-keyed OMP state and asynchronous delivery (brief-approved).** The
    reference's singleton input/service state is replaced by bindings keyed by
    agent kind, agent ID and session ID. Each binding owns its last-three inputs,
-   startup selection, lint-dedup count, effective-config snapshot and FIFO
-   pending notifications, so session A's quote, setup path, index or notice cannot
-   leak into B. Receipts return without awaiting background maintenance;
-   `nextTurn` notices go only to their active originating session, wait in FIFO
-   order while it is inactive, retain a failed head message and are suppressed
-   after shutdown. Native unqualified tools, `/holocron-lint`, shared formats and
-   receipts remain intact.
+   startup selection, lint-dedup count, effective-config snapshot, one pending
+   setup warning and FIFO pending notifications, so session A's quote, setup path,
+   affirmation, pending warning, index or notice cannot leak into B. Session start
+   and clear/compaction rearm clear the pending warning; `disarm()` does not.
+   Receipts return without awaiting background
+   maintenance; `nextTurn` notices go only to their active originating session,
+   wait in FIFO order while it is inactive, retain a failed head message and are
+   suppressed after shutdown. Native unqualified tools, `/holocron-lint`, shared
+   formats and existing success receipts remain intact.
 10. **Effective-config reload and rearm (brief-approved).** Before each main OMP
     prompt, the adapter reloads `holocron.json` and compares the effective config
     with the session snapshot. A different `dataDir`, including
@@ -176,6 +189,50 @@ maintenance.
     subsequent writes use B without clear/restart, while an equivalent rewrite
     does not duplicate the index. This reloads configuration; it does not migrate
     data.
+11. **Two-phase setup (brief-approved shared contract).** Core input is
+    `SetupInput { dataDir: string; confirm?: string }`; the CLI exposes optional
+    `confirm` beside `path`. Unset and same-target setup return `configured`
+    without a warning. A different valid or invalid configuration returns
+    `confirmationRequired` with `dataDir` and `currentDataDir: string | null`; its
+    receipt names the before/after paths, says nothing was written, and asks for
+    explicit confirmation. The warning performs no mkdir, configuration write,
+    `acceptConfig`, or adapter cached/persisted state change. The core keeps one
+    process-local pending warning per session ID with target, current
+    `ConfigState` and a raw-input snapshot. A warning for another target replaces
+    it. Successful setup and `start()`/`rearm()` on that same service clear it,
+    while `disarm()` does not. OMP calls `service.start`/`rearm` on session start
+    and clear/compaction. Vibe hook rearm constructs a separate `HolocronSession`
+    and does not clear the long-lived MCP service's pending map; AGY hook rearm
+    has the same process-boundary limitation. After clear/compaction or a server
+    restart, the agent must obtain a fresh before/after warning rather than reuse
+    an earlier one; a restart loses pending state and confirmation fails closed.
+    After the warning, the user sends a new explicit affirmation as the very next
+    raw user message; the path need not be retyped.
+    Phase 2 has no boolean: it requires the main session, the same session/target
+    pending record, and exactly one new raw user message after the warning.
+    Current inputs must exactly equal the next capped three-input window: the
+    warning snapshot with only that latest raw answer appended, then capped to
+    the last three inputs. Unchanged windows (even when the latest text is
+    already an affirmation) and multiple intervening messages fail closed and
+    require a fresh warning. The latest answer must normalize to an explicit
+    affirmation (`oui`, `yes`, `ok`, `je confirme`, `i confirm`, `confirme`,
+    `confirm`, `valide`, `validate`, with punctuation/case/accents normalized),
+    and `confirm` must exactly match that answer. Original-request replay,
+    earlier affirmations and refusals such as `non` fail. Phase 1 validates
+    existing whole-token path provenance. Phase 2 requires the matching pending
+    target and does not revalidate path provenance; that target reuses phase 1's
+    validation of the exact target even when the original path has left the
+    recent-input window. Missing pending state reports the no-pending instruction
+    even if the old path aged out. The write queue rechecks
+    the warned `ConfigState`; stale or missing state and invalid confirmation
+    refuse before any write. Success runs mkdir + atomic `writeConfig`,
+    `acceptConfig`, clears pending state and returns the existing success receipt.
+    OMP keeps native write-tier prompt approval; OMP/Vibe update cached or
+    persisted session state only for `configured`; AGY/CLI return the warning as
+    a normal result. Bad phase-1 path provenance fails closed; subagents, relative
+    paths and `captureValid:false` always fail closed.
+    This intentional shared-contract difference has validation steps separate from
+    the pinned reference suite.
 
 ## 4. Functional requirements traceability
 
@@ -187,12 +244,12 @@ maintenance.
 | Index budgets and omission marker (200 lines, 25,000 UTF-8 bytes, 400 code points per line) | `src/core/context-index.ts`; the `holocron index ordering and budgets` cases in `tests/core/context-index.test.ts`: full current/all/other ordering with `#pof`, exactly-200-line and 201-line trimming, exactly-25,000-byte and just-over-25,000-byte trimming including multibyte lines, 400/401-code-point line clipping, exact marker text with actual omission counts. The pinned reference suite has no budget cases, so the parity suite stays at exactly 40 tests |
 | Atomic writes, in-process queue | `src/core/storage.ts`; tests 1-3 |
 | Lint HL1-HL8, certain repairs, INDEX rebuild, report | `src/core/lint.ts`, `src/core/maintenance.ts`; tests 34-40 |
-| Provenance (main session, quote in last three raw inputs, whole-token setup path) | `src/core/provenance.ts`; `tests/core/provenance.test.ts` |
+| Provenance (main session, quote in last three raw inputs, whole-token setup path, exactly-one-next-input affirmation and exact `confirm`) | `src/core/provenance.ts`; `tests/core/provenance.test.ts` |
 | Configuration states and adapter-supplied paths | `src/core/config.ts`; `tests/core/config.test.ts` |
 | Startup selection, rearm, disarm, notification dedup | `src/core/session.ts`; `tests/core/session.test.ts` |
-| Write service and receipts | `src/core/service.ts`; `tests/core/service.test.ts` |
-| OMP adapter contract, including explicit approval, session isolation and config rearm | `src/adapters/omp/index.ts`; `tests/adapters/omp.test.ts` |
-| Vibe adapter contract (MCP, hooks, state, manifests), unchanged | `src/adapters/vibe/`; `tests/adapters/vibe/` |
-| AGY adapter contract (MCP, hooks, state, manifests), unchanged | `src/adapters/agy/`; `tests/adapters/agy/`; `agy-plugin/` |
-| CLI transport | `src/cli.ts`; `tests/e2e/cli.test.ts` |
+| Write service, two-phase setup, pending-warning lifecycle, phase-1 path-provenance reuse, stale-config recheck and receipts | `src/core/service.ts`; `tests/core/service.test.ts` |
+| OMP adapter contract, including explicit approval, session isolation, config rearm and setup result handling | `src/adapters/omp/index.ts`; `tests/adapters/omp.test.ts` |
+| Vibe adapter contract (MCP, hooks, state, manifests) and configured-only session-state updates | `src/adapters/vibe/`; `tests/adapters/vibe/` |
+| AGY adapter contract (MCP, hooks, state, manifests) and normal warning results | `src/adapters/agy/`; `tests/adapters/agy/`; `agy-plugin/` |
+| CLI transport, optional `confirm` and the setup result union | `src/cli.ts`; `tests/e2e/cli.test.ts` |
 | Automatic sequential cross-harness sharing | `tests/e2e/shared-memory.test.ts` (fake OMP → Vibe → CLI → OMP); real OMP/Vibe/CLI sharing remains manual M2/M6 |

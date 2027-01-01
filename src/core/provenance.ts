@@ -87,3 +87,69 @@ export function assertSetupPath(ctx: WriteContext, typedPath: string): void {
 		throw new Error(setupPathRefusal());
 	}
 }
+
+const SETUP_AFFIRMATIONS: Readonly<Record<string, true>> = {
+	oui: true,
+	yes: true,
+	ok: true,
+	"je confirme": true,
+	"i confirm": true,
+	confirme: true,
+	confirm: true,
+	valide: true,
+	validate: true,
+};
+
+/** Whether inputs are the snapshot with exactly one new latest input appended. */
+function isNewerInputArray(
+	inputs: readonly string[],
+	snapshot: readonly string[],
+): boolean {
+	const latestInput = inputs[inputs.length - 1];
+	if (
+		latestInput === undefined ||
+		(inputs.length === snapshot.length &&
+			inputs.every((input, index) => input === snapshot[index]))
+	) {
+		return false;
+	}
+	const expected = [...snapshot, latestInput].slice(-RECENT_INPUTS);
+	return (
+		inputs.length === expected.length &&
+		inputs.every((input, index) => input === expected[index])
+	);
+}
+
+/** Normalizes case, accents, punctuation and whitespace for an affirmation. */
+function normalizedAffirmation(text: string): string {
+	return normalize(text)
+		.replace(/[^\p{L}\p{N}]+/gu, " ")
+		.trim()
+		.replace(/\s+/g, " ");
+}
+
+/** The refusal message when a setup confirmation is not a new user affirmation. */
+export function setupConfirmationRefusal(): string {
+	return "holocron: refused, the confirmation must exactly match the user's latest message, which must be a new explicit affirmation after the warning.";
+}
+
+/**
+ * Setup confirmation provenance: the latest raw input must be newer than the
+ * warning snapshot, exactly match `confirm`, and be an explicit affirmation.
+ */
+export function assertSetupConfirmation(
+	ctx: WriteContext,
+	confirm: string | undefined,
+	warningInputs: readonly string[],
+): void {
+	assertMainSession(ctx);
+	const latest = ctx.inputs[ctx.inputs.length - 1];
+	if (
+		latest === undefined ||
+		confirm !== latest ||
+		!isNewerInputArray(ctx.inputs, warningInputs) ||
+		SETUP_AFFIRMATIONS[normalizedAffirmation(latest)] !== true
+	) {
+		throw new Error(setupConfirmationRefusal());
+	}
+}

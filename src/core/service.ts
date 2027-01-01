@@ -27,6 +27,7 @@ import {
 	loadConfig,
 	notePath,
 	resolveSetupPath,
+	sameConfigState,
 	writeConfig,
 } from "./config.ts";
 import { FILES } from "./constants.ts";
@@ -38,6 +39,7 @@ import { assertWritableFormat, templateFor } from "./markdown.ts";
 import {
 	assertMainSession,
 	assertProvenance,
+	assertSetupConfirmation,
 	assertSetupPath,
 	type SessionContext,
 	type WriteContext,
@@ -99,10 +101,30 @@ export type ForgetTarget =
 	  }
 	| { readonly kind: "note"; readonly note: string };
 
-/** The result of a successful setup: the exact receipt and the stored directory. */
-export interface SetupResult {
-	readonly receipt: string;
+/** The raw fields of a setup call. `confirm` is the latest raw user answer. */
+export interface SetupInput {
 	readonly dataDir: string;
+	readonly confirm?: string | undefined;
+}
+
+/** The result of initial setup, a confirmed overwrite, or a warning. */
+export type SetupResult =
+	| {
+			readonly status: "configured";
+			readonly receipt: string;
+			readonly dataDir: string;
+	  }
+	| {
+			readonly status: "confirmationRequired";
+			readonly receipt: string;
+			readonly dataDir: string;
+			readonly currentDataDir: string | null;
+	  };
+
+interface PendingSetup {
+	readonly target: string;
+	readonly current: ConfigState;
+	readonly inputs: readonly string[];
 }
 
 /** Options of the write service. */
@@ -185,6 +207,7 @@ export class HolocronService {
 	private readonly homeDirectory: string;
 	private readonly autoMaintenance: boolean;
 	private readonly sessionState: HolocronSession;
+	private readonly pendingSetups = new Map<string, PendingSetup>();
 
 	constructor(options: ServiceOptions) {
 		this.configPath = options.configPath;
@@ -205,11 +228,13 @@ export class HolocronService {
 
 	/** Starts a session (session start and session switch, main kind only). */
 	async start(ctx: SessionContext, indexInContext: boolean): Promise<void> {
+		if (ctx.kind === "main") this.pendingSetups.delete(ctx.sessionId);
 		await this.sessionState.start(ctx, indexInContext);
 	}
 
 	/** Rearms the startup selection after a session clear or a compaction. */
 	rearm(): void {
+		this.pendingSetups.clear();
 		this.sessionState.rearm();
 	}
 
@@ -384,30 +409,69 @@ export class HolocronService {
 	}
 
 	/**
-	 * Stores the memory directory the user just typed: the path must be typed
-	 * as a whole token in one of the last raw user inputs and be absolute (or
-	 * start with `~`). Writes the configuration through the write queue and
-	 * the atomic writer.
+	 * Stores the memory directory the user typed as a whole token. Changing an
+	 * existing valid or invalid configuration first returns a before/after
+	 * warning without writing; a later explicit user affirmation confirms it.
 	 */
-	async setup(ctx: WriteContext, typedPath: string): Promise<SetupResult> {
+	async setup(ctx: WriteContext, input: SetupInput): Promise<SetupResult> {
 		assertMainSession(ctx);
-		const typed = typedPath.trim();
-		assertSetupPath(ctx, typed);
+		const typed = input.dataDir.trim();
 		const dataDir = resolveSetupPath(typed, this.homeDirectory);
-		await enqueueWrite(async () => {
-			if ((await loadConfig(this.configPath)) !== null) {
+		return enqueueWrite(async (): Promise<SetupResult> => {
+			const commit = async (): Promise<SetupResult> => {
+				await mkdir(dataDir, { recursive: true });
+				await writeConfig(this.configPath, dataDir);
+				this.sessionState.acceptConfig({ dataDir });
+				this.pendingSetups.delete(ctx.sessionId);
+				return {
+					status: "configured",
+					receipt: `holocron · dossier mémoire : ${dataDir}`,
+					dataDir,
+				};
+			};
+
+			if (input.confirm === undefined) {
+				assertSetupPath(ctx, typed);
+				const current = await loadConfig(this.configPath);
+				if (
+					current === null ||
+					(current !== "invalid" && current.dataDir === dataDir)
+				) {
+					return commit();
+				}
+				this.pendingSetups.set(ctx.sessionId, {
+					target: dataDir,
+					current,
+					inputs: [...ctx.inputs],
+				});
+				const currentDataDir = current === "invalid" ? null : current.dataDir;
+				const before =
+					current === "invalid"
+						? `${this.configPath} (configuration invalide)`
+						: current.dataDir;
+				return {
+					status: "confirmationRequired",
+					receipt: `holocron · confirmation requise — avant : ${before} ; après : ${dataDir}. Rien n’a été écrit. Répondez explicitement « oui » pour confirmer.`,
+					dataDir,
+					currentDataDir,
+				};
+			}
+
+			const pending = this.pendingSetups.get(ctx.sessionId);
+			if (pending === undefined || pending.target !== dataDir) {
 				throw new Error(
-					`holocron: already configured; edit ${this.configPath} to change the memory directory.`,
+					`holocron: refused, no memory directory change to ${dataDir} is waiting for confirmation; call ${this.operations.setup} again with only the path to get the before/after warning.`,
 				);
 			}
-			await mkdir(dataDir, { recursive: true });
-			await writeConfig(this.configPath, dataDir);
+			assertSetupConfirmation(ctx, input.confirm, pending.inputs);
+			const current = await loadConfig(this.configPath);
+			if (!sameConfigState(current, pending.current)) {
+				throw new Error(
+					`holocron: refused, the configuration changed since the warning; call ${this.operations.setup} again with only the path to get a fresh one.`,
+				);
+			}
+			return commit();
 		});
-		this.sessionState.acceptConfig({ dataDir });
-		return {
-			receipt: `holocron · dossier mémoire : ${dataDir}`,
-			dataDir,
-		};
 	}
 
 	/**

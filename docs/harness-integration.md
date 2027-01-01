@@ -58,26 +58,33 @@ Configuration lives in the active OMP agent directory:
 profile, otherwise `~/.omp/agent/holocron.json`. Its format is
 `{ "dataDir": "<absolute path>" }`. Without configuration, the first prompt asks
 for the memory directory and `holocron_setup` stores the answer after native
-write approval; setup refuses to overwrite an existing configuration, so edit
-the file to change the directory.
+write approval. Setup follows the shared two-phase contract below: an unset or
+same-target configuration succeeds directly, while a different valid or invalid
+configuration returns a no-write warning until a new explicit affirmation.
 
 - **Explicit approvals and lint confirmation.** OMP registers `holocron_save`,
   `holocron_edit`, `holocron_forget` and `holocron_setup` as essential tools,
   each with exactly `approval: { tier: "write", policy: "prompt" }`. OMP asks for
   native approval before each mutation; a bare write tier is not automatic
-  approval. Their schemas, descriptions and French receipts remain unchanged.
+  approval, and native approval never replaces the post-warning affirmation.
+  Save/edit/forget schemas, descriptions and French receipts remain unchanged.
+  Setup adds optional string `confirm` and the `configured` /
+  `confirmationRequired` result union; its success receipt wording is unchanged.
   `/holocron-lint` remains a native command: voluntarily invoking it confirms
   its certain repairs, with no second dialog, while approving a mutation covers
   that write's certain post-write repairs.
 - **Per-session provenance and state.** Each agent-kind/agent-ID/session-ID
   binding owns its last-three raw-input window, service and startup selection,
-  lint-dedup count, effective-config snapshot and FIFO pending notifications.
-  Only main-session interactive/RPC input is captured. A quote or setup path
-  from session A cannot authorize a write in session B; subagent input and
-  lifecycle events cannot alter main state or write memory.
+  lint-dedup count, effective-config snapshot, one pending setup warning and
+  FIFO pending notifications. Only main-session interactive/RPC input is
+  captured. A quote, setup path, affirmation or pending warning from session A
+  cannot authorize a write in session B; subagent input and lifecycle events
+  cannot alter main state or write memory. Session start clears the pending
+  warning; `disarm()` does not.
 - **Startup and effective-config reload.** `session_start` and `session_switch`
   activate that session and reload its configuration; `session_clear` and
-  `session_compact` re-arm injection, and `agent_start` disarms it after delivery.
+  `session_compact` re-arm injection and clear any pending setup warning, and
+  `agent_start` disarms injection after delivery without clearing that warning.
   Before every main prompt the adapter reloads the effective configuration. A
   different `dataDir`, including unset↔invalid↔valid transitions, restarts session
   selection and re-arms injection: after a config A→B change, the next prompt
@@ -111,7 +118,12 @@ discovers plugins in two locations (verified against the local Vibe 3.2.7
   applies its usual tool-approval policy to them. The holocron write guard
   additionally refuses subagent, stateless and not-capture-valid calls (the
   strict `pre_tool` hook), and the core still enforces main-session and
-  provenance rules on every write.
+  provenance rules on every write. Setup phase 2 also requires exactly one new
+  captured raw user message after the warning, proven by the next capped input
+  window, with a latest answer that is an explicit affirmation exactly matched by
+  `confirm`; unchanged windows and multiple intervening messages fail closed.
+  `captureValid:false` fails closed. Vibe updates cached or persisted session
+  state only when setup returns `configured`, never for `confirmationRequired`.
 - **Read-only plugin snapshot**: in a session, the plugin root is Vibe's
   read-only copy of the installed plugin — editing the installed plugin does
   not change a running session, and nothing is ever written beside the plugin
@@ -205,8 +217,12 @@ Compaction rearm in Vibe is **observe-on-next-`pre_agent`**: Vibe 3.2.7 exposes
 no compaction hook, payload field or session-id change, so the hook scans the
 durable session journal under the payload's `transcript_path` for the newest
 completed `checkpoint-compaction-*` entry and re-arms the startup selection when
-it is newer than the persisted marker. This is a **version-sensitive journal
-contract** (the `checkpoint-compaction-<id>` prefix with terminal
+it is newer than the persisted marker. This hook rearm constructs a separate
+`HolocronSession`; it does **not** clear the long-lived MCP service's
+process-local pending-warning map. After clear/compaction, the agent must obtain
+a fresh before/after warning rather than reuse an earlier one. A server restart
+loses pending state, and confirmation fails closed. This is a **version-sensitive
+journal contract** (the `checkpoint-compaction-<id>` prefix with terminal
 `generationStatus: "completed"` must be re-verified on any Vibe upgrade), and
 the timing of the journal flush relative to the next `pre_agent` is gated by a
 **manual validation** (see `docs/validation.md`). Event-driven compaction parity
@@ -236,6 +252,61 @@ To share one memory directory sequentially between OMP, Vibe and the CLI, point
 The directory must exist before writes (a missing directory produces a notice
 and refused writes). Sharing is **sequential only**: see the deferred limit in
 `docs/validation.md`.
+
+## Two-phase setup contract
+
+All harnesses and the CLI use core input
+`SetupInput { dataDir: string; confirm?: string }`. The CLI exposes the path as
+`path` and places optional string `confirm` beside it; there is no boolean
+confirmation flag.
+
+- **Direct success:** an unset configuration or a target equal to the current
+  valid `dataDir` returns `{ status: "configured", receipt, dataDir }` without a
+  warning. **Warning:** a different valid configuration or an invalid
+  configuration returns `{ status: "confirmationRequired", receipt, dataDir,
+  currentDataDir }`, where `currentDataDir` is a string or `null`. The receipt
+  names the before/after paths, says nothing was written, and asks for explicit
+  user confirmation. The warning performs no mkdir, configuration write,
+  `acceptConfig`, or adapter cached/persisted state change.
+- **Pending warning:** the core owns one process-local warning per session ID,
+  recording target, current `ConfigState` and the raw-input array snapshot. A
+  warning for another target replaces it. Successful setup and `start()`/`rearm()`
+  on that same service clear it; `disarm()` does not. OMP calls
+  `service.start`/`rearm` on session start and clear/compaction. Vibe hook rearm
+  constructs a separate `HolocronSession` and does not clear the long-lived MCP
+  service's pending map; AGY hook rearm has the same process-boundary limitation.
+  After clear/compaction or a server restart, the agent must obtain a fresh
+  before/after warning rather than reuse an earlier one; a restart loses pending
+  state and confirmation fails closed.
+- **New affirmation:** after relaying the warning, ask the user for a new
+  explicit affirmation as the very next raw user message, then call setup with
+  the same target and `confirm` exactly matching that answer. The user does not
+  need to retype the path. Phase 2 requires the main session and a pending record
+  for the same session/target. Current inputs must exactly equal the next capped
+  three-input window: the warning snapshot with only that latest raw answer
+  appended, then capped to the last three inputs. Unchanged windows (even when
+  the latest text is already an affirmation) and multiple intervening messages
+  fail closed and require a fresh warning. The latest raw input must normalize to
+  `oui`, `yes`, `ok`, `je confirme`, `i confirm`, `confirme`, `confirm`, `valide`
+  or `validate` (punctuation, case and accents are normalized), and `confirm`
+  must match it. Original-request replay, earlier affirmations, refusals such as
+  `non`, and missing or mismatched `confirm` fail before any write.
+- **Path provenance:** phase 1 validates existing whole-token path provenance.
+  Phase 2 requires the matching pending target and does not revalidate path
+  provenance; that target reuses phase 1's validation of the exact target even
+  when the original path has left the recent-input window. Missing pending state
+  reports the no-pending instruction even if the old path aged out.
+- **Queued recheck and commit:** inside the existing write queue, the core
+  rechecks that the current configuration still equals the `ConfigState` shown
+  in the warning. Stale state, missing pending state or invalid confirmation
+  refuses before any write. Only then does setup run mkdir + atomic
+  `writeConfig`, `acceptConfig`, clear the pending record, and return
+  `configured` with the existing success receipt wording.
+- **Harness behavior:** OMP keeps native write-tier prompt approval. OMP and
+  Vibe update cached or persisted session state only for `configured`, never for
+  `confirmationRequired`. AGY and the CLI return the warning as a normal result.
+  Bad phase-1 path provenance fails closed; subagents, relative paths and
+  `captureValid:false` always fail closed.
 
 ## Backup and Git safety
 
@@ -329,9 +400,17 @@ Exposed MCP tools: `holocron_save`, `holocron_edit`, `holocron_forget`,
   replaces the full tool output without providing the original receipt.
 - On first use, `holocron` asks for the absolute path of the shared memory
   directory and stores it in `PLUGIN_DATA/holocron.json` via `holocron_setup`.
+  Setup follows the shared two-phase contract above: a different valid or invalid
+  configuration returns `confirmationRequired` as a normal tool result and writes
+  nothing until a new explicit affirmation is supplied with matching `confirm`.
 
 ### Known limits in `agy`
 
+- AGY hook rearm has the same process-boundary limitation as Vibe and does not
+  clear the long-lived MCP service's pending map. After clear/compaction or a
+  server restart, the agent must obtain a fresh before/after warning rather than
+  reuse an earlier one; a restart loses pending state and confirmation fails
+  closed.
 - Hook matching uses the observed AGY server names `holocron` and
   `holocron_holocron`, plus exact tool names rather than arbitrary suffixes. A
   foreign server reusing one of those exact names can still collide with the

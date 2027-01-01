@@ -7,8 +7,8 @@ repairs and `INDEX.md` — and three thin adapters map it onto their harnesses:
 
 - **OMP**: an autonomous package in `omp/` (manifest, generated native bundle,
   license, canonical rule and skills) registering the four holocron tools and
-  the `/holocron-lint` command, with the reference schemas, receipts and
-  configuration contract. See `omp/README.md`.
+  the `/holocron-lint` command, with native write approval, canonical receipts
+  and the shared two-phase setup contract. See `omp/README.md`.
 - **Vibe**: a native Agent Plugins 1.0 package at the repository root
   (`plugin.json`, `mcp.json`, `ai.mistral.vibe/hooks.toml`) exposing five MCP
   tools, four hooks and three plugin skills (`skills/holocron`,

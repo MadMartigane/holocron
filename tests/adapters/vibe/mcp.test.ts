@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { writeConfig } from "../../../src/core/config.ts";
+import { loadConfig, writeConfig } from "../../../src/core/config.ts";
 import * as maintenance from "../../../src/core/maintenance.ts";
 import { REFUSAL_NOT_MAIN } from "../../../src/core/provenance.ts";
 import {
@@ -128,6 +128,15 @@ function textOf(result: unknown): string {
 	const content = (result as { content?: { type: string; text?: string }[] })
 		.content;
 	return content?.[0]?.text ?? "";
+}
+
+function isErrorResult(result: unknown): boolean {
+	return (
+		typeof result === "object" &&
+		result !== null &&
+		"isError" in result &&
+		result.isError === true
+	);
 }
 
 /** The additional_context a hook output carries, or undefined. */
@@ -270,6 +279,9 @@ describe("holocron vibe MCP contract", () => {
 					properties?: Record<string, unknown>;
 				};
 				expect(schema.properties?.[CONTEXT_ARGUMENT]).toBeDefined();
+				if (tool.name === TOOL_NAMES.setup) {
+					expect(schema.properties?.confirm).toBeDefined();
+				}
 			}
 			// The qualified names Vibe derives are the leaf names of the constants.
 			const entries = Object.entries(QUALIFIED_TOOLS) as [string, string][];
@@ -285,7 +297,7 @@ describe("holocron vibe MCP contract", () => {
 				[TOOL_NAMES.forget]:
 					"Delete one KNOWLEDGE or TODO entry by its exact heading line, or one document note by its path in the memory directory. Only when the user's own message asks to forget it.",
 				[TOOL_NAMES.setup]:
-					"Store the holocron memory directory the user just typed. Only when holocron asked for it and the user answered with a path.",
+					"Store the holocron memory directory the user typed. Only when holocron asked for it and the user answered with a path. After a before/after warning, show it verbatim and call again with confirm set to the user's latest explicit affirmation; the user does not need to retype the path.",
 				[TOOL_NAMES.lint]: `Repair the holocron memory where one correction is certain, rebuild INDEX.md, and list every other problem for a decision. Also invocable by the user as ${LINT_COMMAND}.`,
 			};
 			for (const tool of tools) {
@@ -460,20 +472,49 @@ describe("holocron vibe MCP contract", () => {
 				expect(textOf(forgotten)).toContain(
 					"holocron · supprimé de KNOWLEDGE.md",
 				);
-				// setup on an already configured service refuses, after the
-				// whole-token provenance check of the captured input.
-				const pathInputs = [`dossier : ${memoryDir}`];
+				// A different target returns a normal warning and changes neither
+				// the config nor the persisted session state.
+				const newDir = join(memoryDir, "new-memory");
+				const pathInputs = [`dossier : ${newDir}`];
 				await capturePrompt(pluginDataDir, pathInputs);
 				const pathContext = { ...context, inputs: pathInputs };
+				const beforeWarning = await loadSessionState(pluginDataDir, SESSION_ID);
 				const setup = await client.callTool({
 					name: TOOL_NAMES.setup,
-					arguments: { dataDir: memoryDir, [CONTEXT_ARGUMENT]: pathContext },
+					arguments: { dataDir: newDir, [CONTEXT_ARGUMENT]: pathContext },
 				});
-				expect((setup as { isError?: boolean }).isError).toBe(true);
-				expect(textOf(setup)).toContain("already configured");
+				expect(isErrorResult(setup)).toBe(false);
+				expect(textOf(setup)).toContain("confirmation requise");
+				expect(await loadConfig(configPathFor(pluginDataDir))).toEqual({
+					dataDir: memoryDir,
+				});
+				expect(await loadSessionState(pluginDataDir, SESSION_ID)).toEqual(
+					beforeWarning,
+				);
+				const confirmedInputs = [...pathInputs, "oui"];
+				await capturePrompt(pluginDataDir, confirmedInputs);
+				const confirmedContext = { ...context, inputs: confirmedInputs };
+				const confirmed = await client.callTool({
+					name: TOOL_NAMES.setup,
+					arguments: {
+						dataDir: newDir,
+						confirm: "oui",
+						[CONTEXT_ARGUMENT]: confirmedContext,
+					},
+				});
+				expect(isErrorResult(confirmed)).toBe(false);
+				expect(textOf(confirmed)).toBe(
+					`holocron · dossier mémoire : ${newDir}`,
+				);
+				expect(await loadConfig(configPathFor(pluginDataDir))).toEqual({
+					dataDir: newDir,
+				});
+				expect((await loadSessionState(pluginDataDir, SESSION_ID))?.armed).toBe(
+					true,
+				);
 				const lint = await client.callTool({
 					name: TOOL_NAMES.lint,
-					arguments: { [CONTEXT_ARGUMENT]: pathContext },
+					arguments: { [CONTEXT_ARGUMENT]: confirmedContext },
 				});
 				expect((lint as { isError?: boolean }).isError).not.toBe(true);
 				expect(textOf(lint)).toContain("holocron lint:");
@@ -542,6 +583,52 @@ describe("holocron vibe MCP contract", () => {
 				} finally {
 					await client.close();
 				}
+			});
+		});
+	});
+
+	test("tools/call: captureValid:false refuses a confirmed setup", async () => {
+		await withVibeSession(async ({ client, pluginDataDir, memoryDir }) => {
+			const newDir = join(memoryDir, "new-memory");
+			const pathInputs = [`dossier : ${newDir}`];
+			await capturePrompt(pluginDataDir, pathInputs);
+			const warning = await client.callTool({
+				name: TOOL_NAMES.setup,
+				arguments: {
+					dataDir: newDir,
+					[CONTEXT_ARGUMENT]: {
+						kind: "main",
+						sessionId: SESSION_ID,
+						inputs: pathInputs,
+					},
+				},
+			});
+			expect(isErrorResult(warning)).toBe(false);
+			const confirmedInputs = [...pathInputs, "oui"];
+			await saveSessionState(pluginDataDir, {
+				sessionId: SESSION_ID,
+				inputs: confirmedInputs,
+				armed: false,
+				lastCompactionEntryId: null,
+				captureValid: false,
+				reportedLintCount: 0,
+			});
+			const refused = await client.callTool({
+				name: TOOL_NAMES.setup,
+				arguments: {
+					dataDir: newDir,
+					confirm: "oui",
+					[CONTEXT_ARGUMENT]: {
+						kind: "main",
+						sessionId: SESSION_ID,
+						inputs: confirmedInputs,
+					},
+				},
+			});
+			expect(isErrorResult(refused)).toBe(true);
+			expect(textOf(refused)).toContain("did not complete");
+			expect(await loadConfig(configPathFor(pluginDataDir))).toEqual({
+				dataDir: memoryDir,
 			});
 		});
 	});
