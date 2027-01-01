@@ -18,9 +18,14 @@
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dataDirStatus, loadConfig } from "../../core/config.ts";
+import {
+	type ConfigState,
+	dataDirStatus,
+	loadConfig,
+} from "../../core/config.ts";
 import {
 	RECENT_INPUTS,
+	assertMainSession,
 	type SessionContext,
 	type WriteContext,
 } from "../../core/provenance.ts";
@@ -106,6 +111,12 @@ export interface OmpZod {
 	enum(values: readonly string[]): OmpZodType;
 }
 
+/** The cached host approval object accepted by OMP tool registrations. */
+export interface OmpToolApproval {
+	readonly tier: "read" | "write" | "exec";
+	readonly policy: "allow" | "prompt" | "deny";
+}
+
 /** A tool registration, restricted to the fields the reference sets. */
 export interface OmpToolDefinition<TParams = unknown> {
 	readonly name: string;
@@ -113,7 +124,7 @@ export interface OmpToolDefinition<TParams = unknown> {
 	readonly description: string;
 	readonly parameters: OmpZodType;
 	readonly loadMode?: "essential" | "discoverable" | undefined;
-	readonly approval?: "read" | "write" | "exec" | undefined;
+	readonly approval?: "read" | "write" | "exec" | OmpToolApproval | undefined;
 	execute(
 		toolCallId: string,
 		params: TParams,
@@ -143,7 +154,7 @@ export interface OmpExtensionAPI {
 		options?: {
 			readonly deliverAs?: "steer" | "followUp" | "nextTurn" | "aside";
 		},
-	): void;
+	): void | Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -183,6 +194,17 @@ const MESSAGE_TYPES: Readonly<Record<ServiceMessageType, string>> = {
 /** The raw fields of a setup call. */
 interface SetupInput {
 	readonly dataDir: string;
+}
+
+/** All mutable adapter state belonging to one agent and session identity. */
+interface OmpSessionBinding {
+	readonly key: string;
+	readonly rawInputs: string[];
+	readonly service: HolocronService;
+	config: ConfigState;
+	readonly pending: ServiceMessage[];
+	closed: boolean;
+	flushing: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -271,50 +293,153 @@ export default function holocron(pi: OmpExtensionAPI): void {
 	// once, and it lets tests point PI_CODING_AGENT_DIR at a temporary
 	// directory instead of the real OMP configuration.
 	const configPath = ompConfigPath();
+	const bindings = new Map<string, OmpSessionBinding>();
+	let activeMainKey: string | undefined;
 
-	// The last three raw interactive/RPC user inputs, most recent last. The
-	// reference retains both raw and normalized inputs (index.ts:1138-1143);
-	// the core normalizes the raw inputs it receives (provenance.ts), so the
-	// adapter retains the raw inputs only.
-	let rawInputs: readonly string[] = [];
-
-	const service = new HolocronService({
-		configPath,
-		operations: OPERATIONS,
-		notify: (message) => {
-			// Post-write maintenance: only a new nonzero lint count or a
-			// failure is delivered, as the reference nextTurn message.
-			pi.sendMessage(ompMessage(message), { deliverAs: "nextTurn" });
-		},
-	});
-
-	/** Starts a main session: reload the configuration and arm the startup selection. */
-	async function startSession(ctx: OmpExtensionContext): Promise<void> {
-		if (ctx.agent.kind !== "main") return;
-		await service.start(sessionContextOf(ctx), indexInContext(ctx));
+	function keyOf(ctx: OmpExtensionContext): string {
+		return JSON.stringify([
+			ctx.agent.kind,
+			ctx.agent.id,
+			ctx.sessionManager.getSessionId(),
+		]);
 	}
 
-	pi.on("input", (event: OmpInputEvent) => {
-		if (event.source !== "interactive" && event.source !== "rpc") return;
-		const raw = event.text.trim();
-		rawInputs = [...rawInputs, raw].slice(-RECENT_INPUTS);
+	function sameConfig(left: ConfigState, right: ConfigState): boolean {
+		if (
+			left === null ||
+			right === null ||
+			left === "invalid" ||
+			right === "invalid"
+		) {
+			return left === right;
+		}
+		return left.dataDir === right.dataDir;
+	}
+
+	/** Delivers queued maintenance in FIFO order, retaining a failed head message. */
+	async function flushPending(binding: OmpSessionBinding): Promise<void> {
+		if (
+			binding.closed ||
+			binding.flushing ||
+			activeMainKey !== binding.key ||
+			binding.pending.length === 0
+		) {
+			return;
+		}
+		binding.flushing = true;
+		try {
+			while (
+				!binding.closed &&
+				activeMainKey === binding.key &&
+				binding.pending.length > 0
+			) {
+				const message = binding.pending[0];
+				if (message === undefined) return;
+				try {
+					await pi.sendMessage(ompMessage(message), {
+						deliverAs: "nextTurn",
+					});
+				} catch {
+					return;
+				}
+				binding.pending.shift();
+			}
+		} finally {
+			binding.flushing = false;
+		}
+	}
+
+	function receiveNotification(
+		binding: OmpSessionBinding,
+		message: ServiceMessage,
+	): void {
+		if (binding.closed) return;
+		binding.pending.push(message);
+		if (activeMainKey === binding.key) void flushPending(binding);
+	}
+
+	function bindingFor(ctx: OmpExtensionContext): OmpSessionBinding {
+		const key = keyOf(ctx);
+		const existing = bindings.get(key);
+		if (existing !== undefined) return existing;
+		const binding: OmpSessionBinding = {
+			key,
+			rawInputs: [],
+			service: new HolocronService({
+				configPath,
+				operations: OPERATIONS,
+				notify: (message) => receiveNotification(binding, message),
+			}),
+			config: null,
+			pending: [],
+			closed: false,
+			flushing: false,
+		};
+		bindings.set(key, binding);
+		return binding;
+	}
+
+	/** Activates a main session, reloads its config, then releases its queue. */
+	async function startSession(ctx: OmpExtensionContext): Promise<void> {
+		if (ctx.agent.kind !== "main") return;
+		const binding = bindingFor(ctx);
+		activeMainKey = binding.key;
+		await binding.service.start(sessionContextOf(ctx), indexInContext(ctx));
+		binding.config = binding.service.config;
+		await flushPending(binding);
+	}
+
+	pi.on("input", (event: OmpInputEvent, ctx) => {
+		if (
+			ctx.agent.kind !== "main" ||
+			(event.source !== "interactive" && event.source !== "rpc")
+		) {
+			return;
+		}
+		const binding = bindingFor(ctx);
+		binding.rawInputs.push(event.text.trim());
+		if (binding.rawInputs.length > RECENT_INPUTS) {
+			binding.rawInputs.splice(0, binding.rawInputs.length - RECENT_INPUTS);
+		}
 	});
 
 	pi.on("session_start", (_event: OmpSessionEvent, ctx) => startSession(ctx));
 	pi.on("session_switch", (_event: OmpSessionEvent, ctx) => startSession(ctx));
-	pi.on("session_clear", () => service.rearm());
-	pi.on("session_compact", () => service.rearm());
+	pi.on("session_clear", (_event: OmpSessionEvent, ctx) => {
+		if (ctx.agent.kind === "main") bindingFor(ctx).service.rearm();
+	});
+	pi.on("session_compact", (_event: OmpSessionEvent, ctx) => {
+		if (ctx.agent.kind === "main") bindingFor(ctx).service.rearm();
+	});
 	// T4-F1: the agent_start event disarms the startup selection once the
 	// startup message has been delivered, like the reference handler
 	// (index.ts:1233-1236). The arm state lives in the core session only; the
 	// adapter keeps no copy of it.
-	pi.on("agent_start", () => service.disarm());
+	pi.on("agent_start", (_event: OmpSessionEvent, ctx) => {
+		if (ctx.agent.kind === "main") bindingFor(ctx).service.disarm();
+	});
+	pi.on("session_shutdown", (_event: OmpSessionEvent, ctx) => {
+		const key = keyOf(ctx);
+		const binding = bindings.get(key);
+		if (binding !== undefined) {
+			binding.closed = true;
+			binding.pending.length = 0;
+			bindings.delete(key);
+		}
+		if (activeMainKey === key) activeMainKey = undefined;
+	});
 
 	pi.on("before_agent_start", async (event: OmpBeforeAgentStartEvent, ctx) => {
 		if (ctx.agent.kind !== "main" || event.reason !== "prompt") {
 			return undefined;
 		}
-		const message = await service.startupMessage(event.prompt);
+		const binding = bindingFor(ctx);
+		const config = await loadConfig(configPath);
+		if (!sameConfig(config, binding.config)) {
+			await binding.service.start(sessionContextOf(ctx), false);
+			binding.config = binding.service.config;
+		}
+		const message = await binding.service.startupMessage(event.prompt);
 		return message === undefined ? undefined : { message: ompMessage(message) };
 	});
 
@@ -342,10 +467,11 @@ export default function holocron(pi: OmpExtensionAPI): void {
 				.describe("Exact heading line to add under (TODO and GLOSSARY)."),
 		}),
 		loadMode: "essential",
-		approval: "write",
+		approval: { tier: "write", policy: "prompt" },
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const receipt = await service.save(
-				writeContextOf(ctx, rawInputs),
+			const binding = bindingFor(ctx);
+			const receipt = await binding.service.save(
+				writeContextOf(ctx, binding.rawInputs),
 				params,
 			);
 			return {
@@ -377,10 +503,11 @@ export default function holocron(pi: OmpExtensionAPI): void {
 				.describe("The whole new entry, in the format of skill://holocron."),
 		}),
 		loadMode: "essential",
-		approval: "write",
+		approval: { tier: "write", policy: "prompt" },
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const receipt = await service.edit(
-				writeContextOf(ctx, rawInputs),
+			const binding = bindingFor(ctx);
+			const receipt = await binding.service.edit(
+				writeContextOf(ctx, binding.rawInputs),
 				params,
 			);
 			return {
@@ -417,10 +544,11 @@ export default function holocron(pi: OmpExtensionAPI): void {
 				),
 		}),
 		loadMode: "essential",
-		approval: "write",
+		approval: { tier: "write", policy: "prompt" },
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const receipt = await service.forget(
-				writeContextOf(ctx, rawInputs),
+			const binding = bindingFor(ctx);
+			const receipt = await binding.service.forget(
+				writeContextOf(ctx, binding.rawInputs),
 				params,
 			);
 			return {
@@ -439,12 +567,14 @@ export default function holocron(pi: OmpExtensionAPI): void {
 			dataDir: zod.string().describe("The path exactly as the user typed it."),
 		}),
 		loadMode: "essential",
-		approval: "write",
+		approval: { tier: "write", policy: "prompt" },
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const result = await service.setup(
-				writeContextOf(ctx, rawInputs),
+			const binding = bindingFor(ctx);
+			const result = await binding.service.setup(
+				writeContextOf(ctx, binding.rawInputs),
 				params.dataDir,
 			);
+			binding.config = { dataDir: result.dataDir };
 			return {
 				content: [{ type: "text", text: result.receipt }],
 				details: { dataDir: result.dataDir },
@@ -456,6 +586,9 @@ export default function holocron(pi: OmpExtensionAPI): void {
 		description:
 			"Repair the holocron memory where one correction is certain, rebuild INDEX.md, and list every other problem for a decision.",
 		handler: async (_args, ctx) => {
+			const sessionContext = sessionContextOf(ctx);
+			assertMainSession(sessionContext);
+			const binding = bindingFor(ctx);
 			// T7: mirrors the reference handler (index.ts:1337-1345) exactly. A
 			// configuration problem is notified through the UI and handled; any
 			// other failure — an unexpected maintenance error — rejects the
@@ -471,8 +604,8 @@ export default function holocron(pi: OmpExtensionAPI): void {
 				ctx.ui.notify(status.message, "error");
 				return;
 			}
-			const report = await service.lint();
-			pi.sendMessage(ompMessage({ type: "lint", content: report }, true));
+			const report = await binding.service.lint();
+			await pi.sendMessage(ompMessage({ type: "lint", content: report }, true));
 		},
 	});
 }

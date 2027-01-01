@@ -7,8 +7,9 @@ suites), `agent/skills/holocron/SKILL.md`, `agent/rules/holocron.md` and
 `agent/skills/obsidian-markdown/`. No reference file was modified.
 
 **Rule of this document:** only unavoidable transport wording/timing differences
-are recorded below. **Any semantic difference is drift to fix, not something to
-document as acceptable.**
+and the brief-approved native OMP differences in section 3 are recorded below.
+**Any other semantic difference is drift to fix, not something to document as
+acceptable.**
 
 ## 1. Reference tests: 40/40 traceability
 
@@ -90,7 +91,17 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
 | Skill `agent/skills/obsidian-markdown/` | `skills/obsidian-markdown/` (shared) | same plugin skill directory |
 | Format reference | `docs/format.md` (harness-neutral source of truth) | same file |
 
-## 3. Recorded transport wording/timing differences (only these)
+Native OMP retains the reference's unqualified `holocron_save`, `holocron_edit`,
+`holocron_forget` and `holocron_setup` tools, native `/holocron-lint`, shared
+formats and exact receipts. The brief-approved OMP changes below make **no
+functional Vibe or AGY change**: Vibe retains its qualified MCP tools,
+`/holocron:holocron-lint`, strict hooks, journal-observed compaction and single
+persisted maintenance owner; AGY retains its five MCP tools (`holocron_save`,
+`holocron_edit`, `holocron_forget`, `holocron_setup`, `holocron_lint`), its
+`SessionStart`/`PreInvocation`/`PreToolUse` hooks and in-process post-write
+maintenance.
+
+## 3. Recorded transport differences and brief-approved native OMP differences (only these)
 
 1. **Lint command name (specification deviation, required by the Vibe 3.2.7
    naming contract).** OMP retains `/holocron-lint`. Vibe resolves plugin skills
@@ -139,6 +150,32 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
    (`index.ts:1337-1345`). The port now mirrors this exactly (T7 correction in
    `src/adapters/omp/index.ts`, pinned by `tests/adapters/omp.test.ts`): config
    problems are notified, unexpected maintenance failures reject the handler.
+8. **Explicit OMP mutation approval (brief-approved).** All four mutation tools
+   now declare exactly `approval: { tier: "write", policy: "prompt" }` instead of
+   relying on a bare write tier. OMP must prompt for each mutation; denial changes
+   no bytes. Tool names, schemas, load mode and receipts are unchanged. Voluntary
+   `/holocron-lint` invocation confirms its certain repairs without a second
+   dialog, and mutation approval covers that write's certain post-write repairs.
+9. **Session-keyed OMP state and asynchronous delivery (brief-approved).** The
+   reference's singleton input/service state is replaced by bindings keyed by
+   agent kind, agent ID and session ID. Each binding owns its last-three inputs,
+   startup selection, lint-dedup count, effective-config snapshot and FIFO
+   pending notifications, so session A's quote, setup path, index or notice cannot
+   leak into B. Receipts return without awaiting background maintenance;
+   `nextTurn` notices go only to their active originating session, wait in FIFO
+   order while it is inactive, retain a failed head message and are suppressed
+   after shutdown. Native unqualified tools, `/holocron-lint`, shared formats and
+   receipts remain intact.
+10. **Effective-config reload and rearm (brief-approved).** Before each main OMP
+    prompt, the adapter reloads `holocron.json` and compares the effective config
+    with the session snapshot. A different `dataDir`, including
+    unset↔invalid↔valid transitions, restarts the session selection with no index
+    assumed to be present and re-arms injection. An unchanged unset config,
+    unchanged invalid config or equivalent `dataDir` leaves selection untouched
+    and does not rearm. Thus config A→B makes the next prompt inject B's index and
+    subsequent writes use B without clear/restart, while an equivalent rewrite
+    does not duplicate the index. This reloads configuration; it does not migrate
+    data.
 
 ## 4. Functional requirements traceability
 
@@ -154,7 +191,8 @@ indexed access is guarded with `?.` for `noUncheckedIndexedAccess`.
 | Configuration states and adapter-supplied paths | `src/core/config.ts`; `tests/core/config.test.ts` |
 | Startup selection, rearm, disarm, notification dedup | `src/core/session.ts`; `tests/core/session.test.ts` |
 | Write service and receipts | `src/core/service.ts`; `tests/core/service.test.ts` |
-| OMP adapter contract | `src/adapters/omp/index.ts`; `tests/adapters/omp.test.ts` |
-| Vibe adapter contract (MCP, hooks, state, manifests) | `src/adapters/vibe/`; `tests/adapters/vibe/` |
+| OMP adapter contract, including explicit approval, session isolation and config rearm | `src/adapters/omp/index.ts`; `tests/adapters/omp.test.ts` |
+| Vibe adapter contract (MCP, hooks, state, manifests), unchanged | `src/adapters/vibe/`; `tests/adapters/vibe/` |
+| AGY adapter contract (MCP, hooks, state, manifests), unchanged | `src/adapters/agy/`; `tests/adapters/agy/`; `agy-plugin/` |
 | CLI transport | `src/cli.ts`; `tests/e2e/cli.test.ts` |
-| Sequential cross-harness sharing | `tests/e2e/shared-memory.test.ts` (T7) |
+| Automatic sequential cross-harness sharing | `tests/e2e/shared-memory.test.ts` (fake OMP → Vibe → CLI → OMP); real OMP/Vibe/CLI sharing remains manual M2/M6 |

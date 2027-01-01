@@ -4,6 +4,13 @@ node_modules/
 # Build output
 dist/
 
+# Generated OMP package output
+/omp/index.js
+/omp/package.json
+/omp/LICENSE
+/omp/rules/
+/omp/skills/
+
 # Temporary files: logs, OS files, the atomic writer's .*.tmp files, leaked test directories
 *.log
 *.tmp

@@ -199,7 +199,7 @@ describe("OMP adapter tool registration", () => {
 			const save = toolOf(omp, "holocron_save");
 			expect(save.label).toBe("holocron");
 			expect(save.loadMode).toBe("essential");
-			expect(save.approval).toBe("write");
+			expect(save.approval).toEqual({ tier: "write", policy: "prompt" });
 			expect(save.description).toBe(
 				"Add one entry to the holocron memory (KNOWLEDGE, TODO or GLOSSARY). Only when the user's own message asks to save it. Read skill://holocron before the first call of a session.",
 			);
@@ -236,7 +236,7 @@ describe("OMP adapter tool registration", () => {
 			const edit = toolOf(omp, "holocron_edit");
 			expect(edit.label).toBe("holocron");
 			expect(edit.loadMode).toBe("essential");
-			expect(edit.approval).toBe("write");
+			expect(edit.approval).toEqual({ tier: "write", policy: "prompt" });
 			expect(edit.description).toBe(
 				"Rewrite one KNOWLEDGE or TODO entry, found by its exact heading line. Only when the user's own message asks to change it. Read skill://holocron before the first call of a session.",
 			);
@@ -256,7 +256,7 @@ describe("OMP adapter tool registration", () => {
 			const forget = toolOf(omp, "holocron_forget");
 			expect(forget.label).toBe("holocron");
 			expect(forget.loadMode).toBe("essential");
-			expect(forget.approval).toBe("write");
+			expect(forget.approval).toEqual({ tier: "write", policy: "prompt" });
 			expect(forget.description).toBe(
 				"Delete one KNOWLEDGE or TODO entry by its exact heading line, or one document note by its path in the memory directory. Only when the user's own message asks to forget it.",
 			);
@@ -277,7 +277,7 @@ describe("OMP adapter tool registration", () => {
 			const setup = toolOf(omp, "holocron_setup");
 			expect(setup.label).toBe("holocron");
 			expect(setup.loadMode).toBe("essential");
-			expect(setup.approval).toBe("write");
+			expect(setup.approval).toEqual({ tier: "write", policy: "prompt" });
 			expect(setup.description).toBe(
 				"Store the holocron memory directory the user just typed. Only when holocron asked for it and the user answered with a path.",
 			);
@@ -304,6 +304,7 @@ describe("OMP adapter tool registration", () => {
 				"input",
 				"session_clear",
 				"session_compact",
+				"session_shutdown",
 				"session_start",
 				"session_switch",
 			]);
@@ -951,6 +952,262 @@ describe("OMP adapter maintenance notifications", () => {
 			);
 			await barrier();
 			expect(fixture.omp.sentMessages.length).toBe(1);
+		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Per-session isolation
+// ---------------------------------------------------------------------------
+
+describe("OMP adapter per-session isolation", () => {
+	test("isolates retained inputs and setup paths by session", async () => {
+		await withAdapter(async (fixture) => {
+			const a = new FakeContext("main", "session-a");
+			const b = new FakeContext("main", "session-b");
+			await startSession(fixture.omp, a);
+			await startSession(fixture.omp, b);
+			const newDir = join(fixture.memoryDir, "memory-a");
+			const setupRequest = `crée ${newDir} s'il te plaît`;
+			await typeInput(fixture.omp, a, setupRequest);
+
+			await expect(
+				fixture.omp.callTool("holocron_setup", { dataDir: newDir }, b),
+			).rejects.toThrow(setupPathRefusal());
+			expect(await loadConfig(fixture.configPath)).toBeNull();
+			await fixture.omp.callTool("holocron_setup", { dataDir: newDir }, a);
+
+			const quoteA = "sauvegarde depuis A";
+			await typeInput(fixture.omp, a, quoteA);
+			await expect(
+				fixture.omp.callTool(
+					"holocron_save",
+					{ quote: quoteA, file: "KNOWLEDGE", entry: VALID_ENTRY },
+					b,
+				),
+			).rejects.toThrow(REFUSAL_PROVENANCE);
+			expect(await readdir(newDir)).toEqual([]);
+
+			for (const input of [
+				"message B un",
+				"message B deux",
+				"message B trois",
+				"message B quatre",
+			]) {
+				await typeInput(fixture.omp, b, input);
+			}
+			const saved = await fixture.omp.callTool(
+				"holocron_save",
+				{ quote: quoteA, file: "KNOWLEDGE", entry: VALID_ENTRY },
+				a,
+			);
+			expect(saved.content[0]?.text).toBe(
+				"holocron · ajouté à KNOWLEDGE.md · Topic",
+			);
+
+			await typeInput(fixture.omp, a, "troisième message A");
+			await typeInput(fixture.omp, a, "quatrième message A");
+			await expect(
+				fixture.omp.callTool("holocron_setup", { dataDir: newDir }, a),
+			).rejects.toThrow(setupPathRefusal());
+			await barrier();
+		});
+	});
+
+	test("scopes startup transitions and lint deduplication to their session", async () => {
+		await withAdapter(async (fixture) => {
+			await writeFile(
+				join(fixture.memoryDir, "KNOWLEDGE.md"),
+				BAD_KNOWLEDGE,
+				"utf8",
+			);
+			const a = new FakeContext("main", "session-a");
+			const b = new FakeContext("main", "session-b");
+			await configure(fixture, a);
+			await startSession(fixture.omp, b);
+			expect(
+				(await firstPrompt(fixture.omp, a, "bonjour A"))?.message?.customType,
+			).toBe("holocron.index");
+			await fixture.omp.emit("agent_start", { type: "agent_start" }, a);
+			expect(
+				(await firstPrompt(fixture.omp, b, "bonjour B"))?.message?.customType,
+			).toBe("holocron.index");
+			await fixture.omp.emit("agent_start", { type: "agent_start" }, b);
+
+			await fixture.omp.emit("session_clear", { type: "session_clear" }, a);
+			expect(await firstPrompt(fixture.omp, b, "encore B")).toBeUndefined();
+			expect(
+				(await firstPrompt(fixture.omp, a, "encore A"))?.message?.customType,
+			).toBe("holocron.index");
+			await fixture.omp.emit("agent_start", { type: "agent_start" }, a);
+
+			const sub = new FakeContext("sub", "session-a");
+			await startSession(fixture.omp, sub);
+			await typeInput(fixture.omp, sub, "sauvegarde sub");
+			await fixture.omp.emit("session_clear", { type: "session_clear" }, sub);
+			await fixture.omp.emit("agent_start", { type: "agent_start" }, sub);
+			expect(await firstPrompt(fixture.omp, a, "toujours A")).toBeUndefined();
+			await expect(
+				fixture.omp.callTool(
+					"holocron_save",
+					{
+						quote: "sauvegarde sub",
+						file: "KNOWLEDGE",
+						entry: VALID_ENTRY,
+					},
+					sub,
+				),
+			).rejects.toThrow(REFUSAL_NOT_MAIN);
+
+			await fixture.omp.callCommand("holocron-lint", a);
+			expect(fixture.omp.sentMessages.length).toBe(1);
+			await startSession(fixture.omp, b);
+			await saveEntry(fixture.omp, b, "sauvegarde B");
+			await barrier();
+			expect(fixture.omp.sentMessages.length).toBe(2);
+			expect(fixture.omp.sentMessages[1]?.options?.deliverAs).toBe("nextTurn");
+
+			await startSession(fixture.omp, a);
+			await saveEntry(
+				fixture.omp,
+				a,
+				"sauvegarde A",
+				`### Good\n- **Decision**: y\n- **Date**: ${TODAY}`,
+			);
+			await barrier();
+			expect(fixture.omp.sentMessages.length).toBe(2);
+		});
+	});
+
+	test("queues maintenance notifications for their originating session", async () => {
+		await withAdapter(async (fixture) => {
+			await writeFile(
+				join(fixture.memoryDir, "KNOWLEDGE.md"),
+				BAD_KNOWLEDGE,
+				"utf8",
+			);
+			const a = new FakeContext("main", "session-a");
+			const b = new FakeContext("main", "session-b");
+			await configure(fixture, a);
+			await startSession(fixture.omp, b);
+
+			await saveEntry(fixture.omp, a, "sauvegarde A");
+			await barrier();
+			expect(fixture.omp.sentMessages).toEqual([]);
+			await startSession(fixture.omp, a);
+			expect(fixture.omp.sentMessages.length).toBe(1);
+			expect(fixture.omp.sentMessages[0]?.options?.deliverAs).toBe("nextTurn");
+			await startSession(fixture.omp, b);
+			await startSession(fixture.omp, a);
+			expect(fixture.omp.sentMessages.length).toBe(1);
+		});
+	});
+
+	test("drops notifications after shutdown without unhandled rejection", async () => {
+		await withAdapter(async (fixture) => {
+			await writeFile(
+				join(fixture.memoryDir, "KNOWLEDGE.md"),
+				BAD_KNOWLEDGE,
+				"utf8",
+			);
+			const a = new FakeContext("main", "session-a");
+			const b = new FakeContext("main", "session-b");
+			await configure(fixture, a);
+			const originalSend = fixture.omp.sendMessage.bind(fixture.omp);
+			let attempts = 0;
+			fixture.omp.sendMessage = () => {
+				attempts += 1;
+				return Promise.reject(new Error("send failed"));
+			};
+
+			await saveEntry(fixture.omp, a, "sauvegarde A");
+			await barrier();
+			await Promise.resolve();
+			expect(attempts).toBe(1);
+			expect(fixture.omp.sentMessages).toEqual([]);
+			fixture.omp.sendMessage = originalSend;
+			await startSession(fixture.omp, b);
+			expect(fixture.omp.sentMessages).toEqual([]);
+			await startSession(fixture.omp, a);
+			expect(fixture.omp.sentMessages.length).toBe(1);
+
+			await startSession(fixture.omp, b);
+			await typeInput(fixture.omp, b, "sauvegarde B");
+			let lateAttempts = 0;
+			fixture.omp.sendMessage = () => {
+				lateAttempts += 1;
+				return Promise.reject(new Error("late send failed"));
+			};
+			const saving = fixture.omp.callTool(
+				"holocron_save",
+				{
+					quote: "sauvegarde B",
+					file: "KNOWLEDGE",
+					entry: `### Late\n- **Decision**: z\n- **Date**: ${TODAY}`,
+				},
+				b,
+			);
+			await fixture.omp.emit(
+				"session_shutdown",
+				{ type: "session_shutdown" },
+				b,
+			);
+			await saving;
+			await barrier();
+			await Promise.resolve();
+			expect(lateAttempts).toBe(0);
+			fixture.omp.sendMessage = originalSend;
+			await startSession(fixture.omp, a);
+			await startSession(fixture.omp, b);
+			expect(fixture.omp.sentMessages.length).toBe(1);
+		});
+	});
+
+	test("reloads and rearms when the effective configuration changes", async () => {
+		await withAdapter(async (fixture) => {
+			await withTempMemory(async (otherDir) => {
+				const ctx = new FakeContext("main", "session-a");
+				await configure(fixture, ctx);
+				const first = await firstPrompt(fixture.omp, ctx, "bonjour");
+				expect(first?.message?.content).toContain(
+					`Directory: ${fixture.memoryDir}`,
+				);
+				await fixture.omp.emit("agent_start", { type: "agent_start" }, ctx);
+				expect(await firstPrompt(fixture.omp, ctx, "encore")).toBeUndefined();
+
+				await writeConfig(fixture.configPath, otherDir);
+				const changed = await firstPrompt(fixture.omp, ctx, "nouvelle config");
+				expect(changed?.message?.customType).toBe("holocron.index");
+				expect(changed?.message?.content).toContain(`Directory: ${otherDir}`);
+				expect(changed?.message?.content).not.toContain(
+					`Directory: ${fixture.memoryDir}`,
+				);
+				await fixture.omp.emit("agent_start", { type: "agent_start" }, ctx);
+				await writeConfig(fixture.configPath, otherDir);
+				expect(
+					await firstPrompt(fixture.omp, ctx, "config équivalente"),
+				).toBeUndefined();
+
+				await saveEntry(fixture.omp, ctx, "sauvegarde dans B");
+				await barrier();
+				expect(await readdir(otherDir)).toContain("KNOWLEDGE.md");
+				expect(await readdir(fixture.memoryDir)).not.toContain("KNOWLEDGE.md");
+			});
+		});
+	});
+
+	test("requires explicit prompt approval for all four mutation tools", async () => {
+		await withAdapter(async ({ omp }) => {
+			for (const name of [
+				"holocron_save",
+				"holocron_edit",
+				"holocron_forget",
+				"holocron_setup",
+			]) {
+				const tool = toolOf(omp, name);
+				expect(tool.approval).toEqual({ tier: "write", policy: "prompt" });
+				expect(tool.loadMode).toBe("essential");
+			}
 		});
 	});
 });
