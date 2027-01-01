@@ -1,20 +1,21 @@
 # Harness integration
 
-How to install, configure and safely share holocron from OMP and from Vibe.
-Both harnesses drive the same core (`src/core/`) and can point at **one shared
-memory directory, used sequentially**. There is no automatic discovery,
-conversion or migration of legacy memories: **manual migration of a legacy
-memory into a new directory is a later, user-driven activity and is not
+How to install, configure and safely share holocron from OMP, Vibe and
+Antigravity (AGY). All harnesses drive the same core (`src/core/`) and can point
+at **one shared memory directory, used sequentially**. There is no automatic
+discovery, conversion or migration of legacy memories: **manual migration of a
+legacy memory into a new directory is a later, user-driven activity and is not
 performed here.**
 
 ## Prerequisites: Bun and locked dependencies
 
 - **Bun >= 1.4.4** is required (`package.json` pins `bun@1.4.4`; `engines`:
-  `>=1.4.4 <1.5.0`). OMP already runs on Bun. **Vibe does not supply Bun**:
+  `>=1.4.4 <1.5.0`). OMP already runs on Bun. **Vibe and AGY do not supply Bun**:
   install it first (for example through your package manager or
   `curl -fsSL https://bun.sh/install | bash`) and make sure `bun` is on `PATH`.
   If `bun` is missing, the Vibe MCP server and hooks fail to launch with a clear
-  diagnostic naming the missing runtime.
+  diagnostic naming the missing runtime; AGY also requires Bun for its MCP server
+  and hooks.
 - Install the locked dependencies from the repository root:
 
   ```sh
@@ -22,28 +23,75 @@ performed here.**
   ```
 
   This writes `node_modules/` from `bun.lock`. The only runtime dependency is
-  `@modelcontextprotocol/sdk`, imported by the Vibe MCP adapter
-  (`src/adapters/vibe/mcp.ts`). The core, the OMP adapter and the CLI use only
-  `node:` builtins — the OMP drop-in needs **no** install step of its own.
+  `@modelcontextprotocol/sdk`, imported by the Vibe and AGY MCP adapters
+  (`src/adapters/vibe/mcp.ts` and `src/adapters/agy/mcp.ts`). The core, OMP
+  adapter, CLI and hook entry points use only `node:` builtins — the autonomous
+  OMP package needs **no** runtime install step of its own.
 
-## OMP: drop-in installation
+## OMP: autonomous package build, one link and restart
 
-See `omp/README.md` for the full steps. In short, with `AGENT_DIR` =
-`PI_CODING_AGENT_DIR` or `~/.omp/agent`:
+From the repository root, build the self-contained package and link that one
+directory:
 
-1. Copy `src/` into `AGENT_DIR/extensions/holocron/src/` and create
-   `AGENT_DIR/extensions/holocron/index.ts` re-exporting the default export of
-   `./src/adapters/omp/index.ts`.
-2. Copy `skills/holocron`, `skills/obsidian-markdown` into `AGENT_DIR/skills/`
-   and `rules/holocron.md` into `AGENT_DIR/rules/` (the injected index refers to
-   the skill as `skill://holocron`).
-3. Configuration lives in `AGENT_DIR/holocron.json`:
-   `{ "dataDir": "<absolute path>" }`, created at first use by the
-   `holocron_setup` tool.
+```sh
+bun install --frozen-lockfile
+bun run build:omp-package
+omp plugin link /absolute/path/to/holocron/omp
+```
 
-OMP registers the tools `holocron_save`, `holocron_edit`, `holocron_forget`,
-`holocron_setup` (all with `approval: "write"`, so OMP asks for approval before
-each write) and the command `/holocron-lint`.
+Restart OMP after linking. The build regenerates `omp/index.js`,
+`omp/package.json`, `omp/LICENSE`, `omp/rules/` and `omp/skills/`.
+Hand-written `omp/README.md` is the only surviving file and is never
+regenerated. The package bundles the native adapter and shared core and
+contains the canonical rule, `holocron` skill and complete `obsidian-markdown`
+skill. This one package link is the entire installation: do not copy core,
+adapter, skill or rule files individually. See `omp/README.md` for the optional
+tarball installation.
+
+The build does not read or overwrite existing configuration or memory.
+Installation preserves an existing `holocron.json` and its data; there is **no
+automatic migration** from the former manual-copy layout. Disable the old manual
+extension and remove any duplicate manually copied skills or rules yourself.
+
+Configuration lives in the active OMP agent directory:
+`$PI_CODING_AGENT_DIR/holocron.json` when that variable is set for the active
+profile, otherwise `~/.omp/agent/holocron.json`. Its format is
+`{ "dataDir": "<absolute path>" }`. Without configuration, the first prompt asks
+for the memory directory and `holocron_setup` stores the answer after native
+write approval; setup refuses to overwrite an existing configuration, so edit
+the file to change the directory.
+
+- **Explicit approvals and lint confirmation.** OMP registers `holocron_save`,
+  `holocron_edit`, `holocron_forget` and `holocron_setup` as essential tools,
+  each with exactly `approval: { tier: "write", policy: "prompt" }`. OMP asks for
+  native approval before each mutation; a bare write tier is not automatic
+  approval. Their schemas, descriptions and French receipts remain unchanged.
+  `/holocron-lint` remains a native command: voluntarily invoking it confirms
+  its certain repairs, with no second dialog, while approving a mutation covers
+  that write's certain post-write repairs.
+- **Per-session provenance and state.** Each agent-kind/agent-ID/session-ID
+  binding owns its last-three raw-input window, service and startup selection,
+  lint-dedup count, effective-config snapshot and FIFO pending notifications.
+  Only main-session interactive/RPC input is captured. A quote or setup path
+  from session A cannot authorize a write in session B; subagent input and
+  lifecycle events cannot alter main state or write memory.
+- **Startup and effective-config reload.** `session_start` and `session_switch`
+  activate that session and reload its configuration; `session_clear` and
+  `session_compact` re-arm injection, and `agent_start` disarms it after delivery.
+  Before every main prompt the adapter reloads the effective configuration. A
+  different `dataDir`, including unset↔invalid↔valid transitions, restarts session
+  selection and re-arms injection: after a config A→B change, the next prompt
+  injects B's index and subsequent writes land in B without a clear or restart.
+  An unchanged unset config, unchanged invalid config or equivalent `dataDir`
+  leaves selection untouched and does not rearm, so an equivalent rewrite causes
+  no duplicate index.
+- **Asynchronous maintenance and notification state.** Write receipts return
+  without waiting for maintenance. Certain repairs, `INDEX.md` rebuild and lint
+  run in the background through the in-process core queue. Only a new nonzero
+  lint count or a failure produces a notice, delivered as `nextTurn` only while
+  the originating main session is active; otherwise it waits in that session's
+  FIFO queue until return. A failed send retains the current message, and
+  shutdown suppresses late notifications.
 
 ## Vibe: plugin installation, trusted folders and `/reload-plugins`
 
@@ -126,8 +174,9 @@ and `PLUGIN_DATA` in the environment:
   successful `post_tool` hook is the sole write-maintenance caller. Explicit
   lint runs one maintenance (`lintWithCount`) and routes its count through the
   same persisted `HolocronSession.recordMaintenance` decision as `post_tool`
-  (the helper reloads the latest state before saving). OMP and the CLI keep
-  the default automatic service path with its in-memory dedup.
+  (the helper reloads the latest state before saving). OMP keeps the default
+  automatic service path with per-session in-memory dedup; the CLI keeps its
+  service-local in-memory dedup.
 - **Residual risk**: a failed, timed-out or undelivered `post_tool` means
   **no maintenance for that write** — there is no MCP fallback. Reliable
   inter-process concurrent writes remain deferred (see `docs/validation.md`).
@@ -168,7 +217,10 @@ with OMP is **not** claimed.
 The core never hard-codes a harness directory. Each harness keeps its own
 configuration file holding one absolute `dataDir`:
 
-- OMP: `AGENT_DIR/holocron.json` (`PI_CODING_AGENT_DIR` or `~/.omp/agent`).
+- OMP: `$PI_CODING_AGENT_DIR/holocron.json` for the active profile, or
+  `~/.omp/agent/holocron.json` when the variable is unset. A named profile uses
+  its profile-derived agent directory, normally
+  `~/.omp/profiles/<name>/agent/holocron.json`.
 - Vibe: `PLUGIN_DATA/holocron.json`.
 - Antigravity (`agy`): `PLUGIN_DATA/holocron.json`.
 - CLI: any configuration path passed with `rpc --config <path>`, or a directory
@@ -219,8 +271,8 @@ and refused writes). Sharing is **sequential only**: see the deferred limit in
   command (`/holocron-lint` in OMP, `/holocron:holocron-lint` in Vibe,
   `holocron_lint` in Antigravity). In Vibe
   the notice is deduplicated through the one persisted count shared by
-  explicit lint and the post-tool hook; OMP and the CLI use the service's
-  in-memory count.
+  explicit lint and the post-tool hook; OMP keeps the count in each session
+  binding, and the CLI uses the service's in-memory count.
 
 ## Antigravity (`agy`): native plugin installation
 

@@ -22,6 +22,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
 	type ConfigReference,
+	type ConfigState,
 	dataDirStatus,
 	loadConfig,
 	notePath,
@@ -195,6 +196,11 @@ export class HolocronService {
 			configPath: options.configPath,
 			operations: options.operations,
 		});
+	}
+
+	/** The effective configuration cached by this service session. */
+	get config(): ConfigState {
+		return this.sessionState.config;
 	}
 
 	/** Starts a session (session start and session switch, main kind only). */
